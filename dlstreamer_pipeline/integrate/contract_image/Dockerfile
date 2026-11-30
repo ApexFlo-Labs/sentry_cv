@@ -6,6 +6,11 @@ FROM ${BASE}
 ARG SRC_COMMIT
 USER 0:0
 RUN rm -rf /opt/traffic-pilot /models /opt/sentinel-gst-plugins
+# newer Intel GPU user space (user decision 2026-11-30, after i915 "Fence expiration" GPU hangs with the base's 25.18
+# compute runtime / IGC 2.11 / media 25.2.4 on .64, .92 and argus-2): the exact .debs pinned in gpu_debs.sha256
+# (kobuk-team/intel-graphics PPA, signed), copied in by build.sh when GPU_DEBS is set; empty folder = base stack unchanged
+COPY gpu-debs /tmp/gpu-debs
+RUN if ls /tmp/gpu-debs/*.deb >/dev/null 2>&1; then dpkg -i /tmp/gpu-debs/*.deb && dpkg --audit; fi; rm -rf /tmp/gpu-debs
 # Ubuntu's python3-gst-1.0 (GStreamer 1.24 bindings) shadows DL Streamer's 1.28 bindings for the same files; her engine
 # was measured with DL Streamer's (Gst.init(None) fails with Ubuntu's). Remove only the files DL Streamer also ships.
 RUN cd /usr/lib/python3/dist-packages/gi/overrides && rm -f Gst.py GstAudio.py GstPbutils.py GstVideo.py _gi_gst.cpython-312-x86_64-linux-gnu.so __pycache__/Gst*.pyc

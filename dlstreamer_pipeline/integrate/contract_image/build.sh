@@ -74,6 +74,12 @@ done
 
 echo "== 4. image $IMAGE"
 cp "$B/Dockerfile" "$C/"
+mkdir -p "$C/gpu-debs"   # GPU_DEBS=<folder>: install exactly the .debs pinned in gpu_debs.sha256 (newer Intel GPU stack)
+if [ -n "${GPU_DEBS:-}" ]; then
+  (cd "$GPU_DEBS" && sha256sum -c --quiet "$B/gpu_debs.sha256") || { echo "GPU_DEBS does not match gpu_debs.sha256"; exit 1; }
+  while read -r _ f; do cp "$GPU_DEBS/$f" "$C/gpu-debs/"; done < "$B/gpu_debs.sha256"
+  echo "GPU stack: $(ls "$C/gpu-debs" | wc -l) pinned .debs from $GPU_DEBS"
+fi
 ( cd "$C" && find dls -type f ! -name "*.so" -print0 | sort -z | xargs -0 sha256sum ) > "$C/dls/SOURCE_SHA256SUMS"
 echo "$SRC_COMMIT" > "$C/dls/SOURCE_COMMIT"
 podman build --network=none --build-arg BASE="$BASE" --build-arg SRC_COMMIT="$SRC_COMMIT" -t "$IMAGE" "$C"
