@@ -207,7 +207,7 @@ class Windows(threading.Thread):
             raw = json.load(open(f"{paths['scene_action_dir']}/labels.json", encoding="utf-8"))
             self.labels = [raw[str(i)] for i in range(len(raw))] if isinstance(raw, dict) else list(raw)
         self.frames = deque()
-        self.start = None
+        self.win_start = None
         self.pending = None
         self.cv = threading.Condition()
         self.stats = {"windows": 0, "analysed": 0, "skipped_busy": 0, "gaps": 0, "frames": 0, "siglip": 0, "ms_siglip": 0.0,
@@ -222,12 +222,12 @@ class Windows(threading.Thread):
             for pts, t_real, frame in self.ring.read_new():
                 if self.frames and pts < self.frames[-1][0]:  # camera source rebuilt: timestamps restart
                     self.frames.clear()
-                    self.start = None
+                    self.win_start = None
                 self.frames.append((pts, t_real, frame))
-                if self.start is None:
-                    self.start = pts
+                if self.win_start is None:
+                    self.win_start = pts
                 self._close_windows(pts)
-            while self.frames and self.start is not None and self.frames[0][0] < self.start:
+            while self.frames and self.win_start is not None and self.frames[0][0] < self.win_start:
                 self.frames.popleft()
             if time.time() - last_log >= 30:
                 last_log = time.time()
@@ -242,11 +242,11 @@ class Windows(threading.Thread):
 
     def _close_windows(self, newest_pts):
         span = int(WINDOW_S * 1e9)
-        while newest_pts >= self.start + span:
-            end = self.start + span
-            frames = [f for f in self.frames if self.start <= f[0] < end]
+        while newest_pts >= self.win_start + span:
+            end = self.win_start + span
+            frames = [f for f in self.frames if self.win_start <= f[0] < end]
             if frames:
-                window = SceneWindow(self.name_, frames, self.start, end)
+                window = SceneWindow(self.name_, frames, self.win_start, end)
                 self.stats["windows"] += 1
                 self.stats["frames"] += len(frames)
                 with self.cv:
@@ -257,9 +257,9 @@ class Windows(threading.Thread):
                         self.cv.notify()
             else:
                 self.stats["gaps"] += 1
-            self.start = end
-            if newest_pts - self.start > 2 * span:  # long gap in the stream: restart at the newest frame
-                self.start = newest_pts
+            self.win_start = end
+            if newest_pts - self.win_start > 2 * span:  # long gap in the stream: restart at the newest frame
+                self.win_start = newest_pts
 
     def _models(self):
         while True:
