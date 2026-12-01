@@ -6,8 +6,8 @@ process (a few seconds without events, every presence restarted). The models are
 camera process only holds light handles: a revision now switches them on/off LIVE in the same process -
   body / gait / SigLIP2 handles on or off, the face path built (pose model loaded once) or dropped,
   the scene windows started / stopped / given the new interval (scene_windows.reconfigure).
-The engine restarts a camera's event process only when its source or fps changes (as before) or its analytics
-families change. Applied after shutdown_patch.py; every replacement must match exactly once, or the build stops.
+The engine restarts a camera's event process only when its source or fps changes (as before).
+Applied after shutdown_patch.py; every replacement must match exactly once, or the build stops.
 
     live_models_patch.py <context>/home/chandana_optimization/integrate
 """
@@ -58,6 +58,10 @@ patch(root / "event_worker_shm.py", [
      "                    _status.telemetry.use_case_catalog"),
 ])
 patch(root / "integrate9.py", [
-    ("            restart = (source_changed or _profiles(config) != _profiles(c[\"config\"])\n",
-     "            restart = (source_changed  # live_models_patch.py: profile changes are applied live by the camera process\n"),
+    # only a new source or fps restarts the camera process: profile changes AND analytics-family changes (removing
+    # person_identity / scene_search drops their families) are applied live - the camera process reads only
+    # analytics.v8_events and switches its models itself (measured 2026-12-01: R2 still restarted on the family rule)
+    ("            restart = (source_changed or _profiles(config) != _profiles(c[\"config\"])\n"
+     "                       or set(config[\"analytics\"]) != set(c[\"config\"][\"analytics\"]))\n",
+     "            restart = source_changed  # live_models_patch.py: use-case changes are applied live by the camera process\n"),
 ])
