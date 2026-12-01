@@ -1,0 +1,25 @@
+{
+ "clip": "shutter2__s5GNq2PrRYg.mp4 38-42s, cropped camera pane",
+ "expected_top5_cpu": [
+  [
+   "Moving [something] down",
+   0.1904
+  ],
+  [
+   "Moving [something] towards the camera",
+   0.168
+  ],
+  [
+   "[Something] falling like a feather or paper",
+   0.069
+  ],
+  [
+   "Trying to bend [something unbendable] so nothing happens",
+   0.0235
+  ],
+  [
+   "Throwing [something]",
+   0.0231
+  ]
+ ]
+}
