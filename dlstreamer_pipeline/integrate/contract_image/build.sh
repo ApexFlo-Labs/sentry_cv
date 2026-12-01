@@ -48,6 +48,7 @@ python3 "$B/tracking_patch.py" "$R/integrate"    # tracking test switches: TRACK
 python3 "$B/scene_patch.py" "$R/integrate"       # scene windows: small-frame ring + windows, SCENE_WINDOWS=1 (user decision 2026-12-01)
 python3 "$B/usecase_patch.py" "$R/integrate"     # use-case gates: fire/plates/faces/scene only when the camera's use case is on (live)
 python3 "$B/shutdown_patch.py" "$R/integrate"    # clean stop: C on-demand frame threads stopped before the graph goes to NULL
+python3 "$B/live_models_patch.py" "$R/integrate"  # use-case model changes applied live in the camera process (no restart)
 mkdir -p "$C/dls/worker-root/services/worker" "$C/dls/runtime"
 cp "$B/worker_root/services/worker/stream_fleet_openvino.py" "$C/dls/worker-root/services/worker/"
 cp -r "$B/runtime/traffic_pilot_runtime" "$B/runtime/image_schema" "$B/dls_entrypoint.py" "$C/dls/runtime/"

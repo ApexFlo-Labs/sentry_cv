@@ -367,6 +367,7 @@ class Windows(threading.Thread):
         super().__init__(name=f"scene-{name}", daemon=True)
         self.name_ = name
         self.conf = conf or settings([])
+        self.stopped = False
         self.ring = Ring(paths["scene_shm"])
         self.siglip = None
         if self.conf["siglip_n"] > 0 and paths.get("scene_server") is not None:
@@ -394,10 +395,16 @@ class Windows(threading.Thread):
         self.last_top = ""
         self.models = threading.Thread(target=self._models, name=f"scene-models-{name}", daemon=True)
 
+    def stop(self):
+        """scene_search removed live: the thread ends; a window being analysed is finished and still sent."""
+        self.stopped = True
+        with self.cv:
+            self.cv.notify_all()
+
     def run(self):
         self.models.start()
         last_log = time.time()
-        while True:
+        while not self.stopped:
             for pts, t_real, frame in self.ring.read_new():
                 if self.frames and pts < self.frames[-1][0]:  # camera source rebuilt: timestamps restart
                     self.frames.clear()
@@ -447,11 +454,13 @@ class Windows(threading.Thread):
                 self.win_start = newest_pts
 
     def _models(self):
-        while True:
+        while not self.stopped:
             with self.cv:
-                while self.pending is None:
-                    self.cv.wait()
+                while self.pending is None and not self.stopped:
+                    self.cv.wait(1.0)
                 window = self.pending
+            if window is None:
+                return
             t0 = time.perf_counter()
             try:
                 if self.siglip is not None:
@@ -590,6 +599,25 @@ def _emit_window(v8, w, utc):
         v8._persist(event, evidence, embeddings)
         sent += 1
     return sent
+
+
+def reconfigure(worker, name, paths, bindings):
+    """New desired-state revision, applied live (no restart): start the windows if scene_search was added, stop them
+    if it was removed, else take the new interval. Returns the camera's worker (or None)."""
+    if not ENABLED or "scene_shm" not in paths:
+        return worker
+    if not has_scene_search(bindings):
+        if worker is not None:
+            worker.stop()
+            print(f"{time.strftime('%T')} {name}: scene windows stopped (scene_search removed)", flush=True)
+        return None
+    if worker is None:
+        return start_worker(name, paths, bindings)
+    new = settings(bindings)
+    if new["interval_s"] != worker.conf["interval_s"]:
+        worker.conf = new
+        print(f"{time.strftime('%T')} {name}: scene windows: a window every {new['interval_s']:g} s ({new['from']})", flush=True)
+    return worker
 
 
 def start_worker(name, paths, bindings):
