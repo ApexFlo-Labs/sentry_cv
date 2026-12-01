@@ -371,7 +371,8 @@ def _emit_window(v8, w, utc):
             sent += 1
             continue
         media = v8._evidence(event, fid(mid_pts), mid_frame, "frame", None, mid_frame.shape, times[mid_pts])
-        embeddings = [v8._embedding(event, media[0], fid(pts), vector, "siglip2-base-v1", "semantic", times[pts], None)
+        # every child carries the window event's source_frame_id (agent association rule); its own frame is its captured_at
+        embeddings = [v8._embedding(event, media[0], fid(mid_pts), vector, "siglip2-base-v1", "semantic", times[pts], None)
                       for pts, vector in w.siglip]
         if w.action is not None:
             a_times = [times[p] for p in w.action_pts]

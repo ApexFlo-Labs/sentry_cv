@@ -268,6 +268,7 @@ for e in embeddings:
     assert e["observation_id"] == obs["observation_id"] and e["evidence_id"] in evidence_by_id
     assert start <= utc(e["captured_at"]) <= end  # every vector comes from a frame inside the window
     assert e["evidence_id"] == clip["evidence_id"]  # ... and that frame is inside the clip
+    assert e["source_frame_id"] == obs["source_frame_id"]  # children share the event's frame id (agent rule)
 semantic = [e for e in embeddings if e["kind"] == "semantic"]
 action = [e for e in embeddings if e["kind"] == "action"]
 assert len(semantic) == sw["binding"]["scene_windows"]["embeddings_per_window"] and len(action) == 1

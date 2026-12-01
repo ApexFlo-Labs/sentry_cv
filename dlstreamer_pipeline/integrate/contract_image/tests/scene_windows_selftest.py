@@ -101,6 +101,9 @@ if len(sys.argv) > 3:
     assert ev2["window"]["status"] == "skipped_pressure" and not media2 and not embs2 and ev2["evidence_ids"] == []
     t0, t1 = ev["window"]["started_at"], ev["window"]["ended_at"]
     assert all(t0 <= e["captured_at"] <= t1 for e in embs), "every vector from a frame inside the window"
+    for child in [m[0] for m in media] + embs:  # the delivery agent's association rule
+        for f in ("deployment_id", "camera_id", "stream_session_id", "source_frame_id", "presence_id", "use_case_id"):
+            assert f not in child or f not in ev or child[f] == ev[f], f"{f} association mismatch"
     print("package check PASS: analysed window (1 frame, 4 SigLIP2, 174 action scores) + skipped window match the contract")
 print("SELFTEST PASS")
 os._exit(0)
