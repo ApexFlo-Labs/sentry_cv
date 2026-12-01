@@ -116,5 +116,10 @@ patch(root / "event_worker_shm.py", [
      "    if scene_windows.ENABLED:  # the scene windows replace her interval/trigger scene samples\n"
      "        v8.scene = None\n"
      "    scene_worker = scene_windows.start_worker(name, paths)\n"
+     "    from pipeline.v8_events import utc as _scene_utc\n"
      "    id_models = (v8.body, v8.gait, v8.scene)\n"),
+    # main loop: finished windows -> scene_sample packages (her V8 code used from this thread only)
+    ("        newest = int(H[0])\n        if newest > last_main:\n",
+     "        scene_windows.emit(scene_worker, v8, _scene_utc)\n"
+     "        newest = int(H[0])\n        if newest > last_main:\n"),
 ])

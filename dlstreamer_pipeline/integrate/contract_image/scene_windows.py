@@ -164,7 +164,7 @@ class Ring:
 class SceneWindow:
     """One analysed time window: the source of truth for its embeddings, action scores and clip."""
     __slots__ = ("window_id", "camera", "start_pts", "end_pts", "start_real", "end_real", "frames", "siglip", "ms",
-                 "action", "action_pts")
+                 "action", "action_pts", "status")
 
     def __init__(self, camera, frames, start_pts, end_pts):
         self.window_id = str(uuid.uuid4())
@@ -176,6 +176,7 @@ class SceneWindow:
         self.action = None                       # all action scores (softmax over the model's labels), or None
         self.action_pts = []                     # timestamps of the 16 frames VideoMAE saw
         self.ms = {}
+        self.status = "analysed"                 # or "skipped_pressure" (contract: reported, never silently dropped)
 
 
 def pick(n, k):
@@ -211,7 +212,9 @@ class Windows(threading.Thread):
         self.pending = None
         self.cv = threading.Condition()
         self.stats = {"windows": 0, "analysed": 0, "skipped_busy": 0, "gaps": 0, "frames": 0, "siglip": 0, "ms_siglip": 0.0,
-                      "ms_window": 0.0, "action": 0, "ms_action": 0.0}
+                      "ms_window": 0.0, "action": 0, "ms_action": 0.0, "sent": 0, "sent_skipped": 0, "send_errors": 0}
+        import queue
+        self.done = queue.Queue(maxsize=64)  # finished windows -> the camera's main loop (the only thread using her V8 code)
         self.last_top = ""
         self.models = threading.Thread(target=self._models, name=f"scene-models-{name}", daemon=True)
 
@@ -237,7 +240,8 @@ class Windows(threading.Thread):
                       f"{s['skipped_busy']}, gaps {s['gaps']}), frames/window {s['frames'] / max(s['windows'], 1):.1f}, "
                       f"SigLIP2 {s['siglip']} ({s['ms_siglip'] / max(s['siglip'], 1):.0f} ms each), VideoMAE {s['action']} "
                       f"({s['ms_action'] / max(s['action'], 1):.0f} ms each, last top: {self.last_top}), window done in "
-                      f"{s['ms_window'] / n:.0f} ms, ring missed {self.ring.missed}", flush=True)
+                      f"{s['ms_window'] / n:.0f} ms, ring missed {self.ring.missed} | sent {s['sent']} "
+                      f"(skipped reported {s['sent_skipped']}, errors {s['send_errors']})", flush=True)
             time.sleep(0.05)
 
     def _close_windows(self, newest_pts):
@@ -252,6 +256,9 @@ class Windows(threading.Thread):
                 with self.cv:
                     if self.pending is not None:  # models still busy with the previous window: this one is skipped
                         self.stats["skipped_busy"] += 1
+                        window.status = "skipped_pressure"
+                        window.frames = window.frames[len(window.frames) // 2:len(window.frames) // 2 + 1]  # keep times only
+                        self._hand_over(window)
                     else:
                         self.pending = window
                         self.cv.notify()
@@ -289,9 +296,84 @@ class Windows(threading.Thread):
                 self.stats["analysed"] += 1
             except Exception as exc:  # noqa: BLE001
                 print(f"{time.strftime('%T')} {self.name_}: scene window error: {type(exc).__name__}: {exc}", flush=True)
+                window.status = "skipped_pressure"  # not analysed: reported as such, never as an empty result
             self.stats["ms_window"] += (time.perf_counter() - t0) * 1000
+            self._hand_over(window)
             with self.cv:
                 self.pending = None
+
+    def _hand_over(self, window):
+        try:
+            self.done.put_nowait(window)
+        except Exception:  # main loop far behind: count it (the window is lost, not silently)
+            self.stats["send_errors"] += 1
+
+
+# ---------------- package output (S5): one scene_sample per window, as contract sceneWindows (draft 2026-12-01) ----
+ACTION_MODEL = ("MCG-NJU/videomae-small-finetuned-ssv2", "openvino-fp16-9070d80b1e56",
+                "scene-window-16f-224h-centercrop224-imagenet-v1")
+
+
+def emit(worker, v8, utc):
+    """Camera main loop: send every finished window (her V8 code is used from this thread only)."""
+    if worker is None:
+        return
+    while True:
+        try:
+            window = worker.done.get_nowait()
+        except Exception:
+            return
+        try:
+            sent = _emit_window(v8, window, utc)
+            if sent:
+                worker.stats["sent" if window.status == "analysed" else "sent_skipped"] += sent
+        except Exception as exc:  # noqa: BLE001
+            worker.stats["send_errors"] += 1
+            if worker.stats["send_errors"] <= 5:
+                print(f"{time.strftime('%T')} {worker.name_}: scene window not sent: {type(exc).__name__}: {exc}", flush=True)
+
+
+def _emit_window(v8, w, utc):
+    bindings = [b for b in v8.bindings if b["app"] == "scene_search" and b["scope"] == "full_frame"]
+    if not bindings:
+        return 0
+    frame_s = 1.0 / FPS
+    times = {pts: t_real / 1e9 for pts, t_real, _ in w.frames}
+    t_start = w.start_real / 1e9
+    t_end = max(w.end_real / 1e9 + frame_s, t_start + frame_s)
+    fid = lambda pts: f"{v8.camera_id}:scene:{pts // 1000000}"  # noqa: E731  stream time in ms
+    mid_pts, _, mid_frame = w.frames[len(w.frames) // 2]
+    sent = 0
+    for b in bindings:
+        window = {"window_id": w.window_id, "started_at": utc(t_start), "ended_at": utc(t_end), "status": w.status,
+                  "frame_count": int(round((w.end_pts - w.start_pts) / 1e9 * FPS)) if w.status != "analysed" else len(w.frames)}
+        event = v8._event("scene_sample", t_end, fid(mid_pts), b["use_case_id"], trigger="window", scope="full_frame",
+                          zone_id=None, window=window, evidence_ids=[], embedding_ids=[])
+        if w.status != "analysed":
+            v8._persist(event)
+            sent += 1
+            continue
+        media = v8._evidence(event, fid(mid_pts), mid_frame, "frame", None, mid_frame.shape, times[mid_pts])
+        embeddings = [v8._embedding(event, media[0], fid(pts), vector, "siglip2-base-v1", "semantic", times[pts], None)
+                      for pts, vector in w.siglip]
+        if w.action is not None:
+            a_times = [times[p] for p in w.action_pts]
+            model_id, version, prep = ACTION_MODEL
+            embeddings.append({
+                "schema_version": "7.0", "embedding_id": str(uuid.uuid4()), "observation_id": event["observation_id"],
+                "use_case_id": event["use_case_id"], "evidence_id": media[0]["evidence_id"],
+                "profile_id": "videomae-small-ssv2-v1", "kind": "action",
+                "vector": [float(v) for v in w.action],  # ALL label scores, label index order
+                "captured_at": utc(times[mid_pts]), "source_frame_id": fid(mid_pts), "presence_id": None,
+                "model_id": model_id, "model_version": version, "preprocessing_id": prep, "normalization": "softmax",
+                "sequence_started_at": utc(min(a_times)), "sequence_ended_at": utc(max(a_times))})
+        if not embeddings:
+            continue  # contract: an analysed window carries its vectors
+        event["evidence_ids"] = [media[0]["evidence_id"]]
+        event["embedding_ids"] = [e["embedding_id"] for e in embeddings]
+        v8._persist(event, [media], embeddings)
+        sent += 1
+    return sent
 
 
 def start_worker(name, paths):

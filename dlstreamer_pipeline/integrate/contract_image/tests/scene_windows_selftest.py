@@ -54,5 +54,53 @@ assert x.shape == (1, 16, 3, 224, 224) and x.dtype == np.float32
 assert sw.pick(20, 4) == [0, 6, 13, 19] and sw.pick(20, 1) == [10]
 shm.close()
 shm.unlink()
+
+# package output (S5) with her real V8 helpers, checked against the contract schemas (optional 2nd/3rd args:
+# the integrate folder holding v8code/, and the contract folder holding the schemas)
+if len(sys.argv) > 3:
+    import json
+    import uuid
+    from pathlib import Path
+    sys.path.insert(0, f"{sys.argv[2]}/v8code")
+    from pipeline.v8_events import V8EventPipeline, utc
+    from jsonschema import Draft202012Validator, FormatChecker
+    S = Path(sys.argv[3])
+    schema = {n: Draft202012Validator(json.loads((S / f"{n}.schema.json").read_text()), format_checker=FormatChecker())
+              for n in ("observation", "evidence", "embedding")}
+    sent = []
+
+    class Store:
+        def persist(self, event, evidence, embeddings):
+            sent.append((event, evidence, embeddings))
+            return True
+
+    v8 = V8EventPipeline.__new__(V8EventPipeline)
+    v8.config = {"deployment_id": "selftest", "config_revision": 1}
+    v8.camera_id, v8.session_id, v8.telemetry, v8.store = "cam01", str(uuid.uuid4()), None, Store()
+    v8.bindings = [{"app": "scene_search", "scope": "full_frame", "use_case_id": "scene-1"}]
+    now = time.time_ns()
+    frames = [(i * 200_000_000, now + i * 200_000_000, np.full((H, W, 3), i * 10, dtype=np.uint8)) for i in range(20)]
+    win = sw.SceneWindow("cam01", frames, 0, 4_000_000_000)
+    rng = np.random.default_rng(0)
+    for i in sw.pick(20, 4):
+        v = rng.normal(size=768).astype(np.float32)
+        win.siglip.append((frames[i][0], v / np.linalg.norm(v)))
+    _, win.action_pts = sw.action_crops(frames)
+    p = rng.random(174).astype(np.float64)
+    win.action = p / p.sum()
+    skip = sw.SceneWindow("cam01", frames[10:11], 4_000_000_000, 8_000_000_000)
+    skip.status = "skipped_pressure"
+    assert sw._emit_window(v8, win, utc) == 1 and sw._emit_window(v8, skip, utc) == 1
+    (ev, media, embs), (ev2, media2, embs2) = sent
+    for name, item in [("observation", ev), ("observation", ev2)] + [("evidence", m[0]) for m in media] + \
+                      [("embedding", e) for e in embs]:
+        errors = sorted(schema[name].iter_errors(item), key=str)
+        assert not errors, f"{name}: {errors[0].message}"
+    assert ev["trigger"] == "window" and ev["window"]["status"] == "analysed" and ev["window"]["frame_count"] == 20
+    assert len([e for e in embs if e["kind"] == "semantic"]) == 4 and len([e for e in embs if e["kind"] == "action"]) == 1
+    assert ev2["window"]["status"] == "skipped_pressure" and not media2 and not embs2 and ev2["evidence_ids"] == []
+    t0, t1 = ev["window"]["started_at"], ev["window"]["ended_at"]
+    assert all(t0 <= e["captured_at"] <= t1 for e in embs), "every vector from a frame inside the window"
+    print("package check PASS: analysed window (1 frame, 4 SigLIP2, 174 action scores) + skipped window match the contract")
 print("SELFTEST PASS")
 os._exit(0)
