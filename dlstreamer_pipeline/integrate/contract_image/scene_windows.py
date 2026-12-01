@@ -33,6 +33,7 @@ if ACTION_DEVICE.upper().startswith("CPU"):
     raise RuntimeError("SCENE_ACTION_DEVICE=CPU: no model runs on the CPU (user rule); use GPU or NPU")
 ACTION_DIR = None                                      # set by the engine (models folder); passed to the camera processes
 ACTION_FRAMES = 16
+CLIP = ENABLED and os.getenv("SCENE_CLIP") == "1"      # the window's clip (S4, not built yet)
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32) * 255  # VideoMAE preprocessor_config.json (ImageNet)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32) * 255
 HEIGHT = 224
@@ -203,12 +204,14 @@ def pick(n, k):
 
 
 def settings(bindings):
-    """The camera's scene_windows block (contract draft) when management sends one, else the image settings."""
-    sw = next((b.get("scene_windows") for b in bindings or [] if b.get("app") == "scene_search"
-               and b.get("scope") == "full_frame" and b.get("scene_windows")), None) or {}
-    action = ACTION if "action_profile_ids" not in sw else "videomae-small-ssv2-v1" in sw["action_profile_ids"]
-    return {"window_s": float(sw.get("window_seconds", WINDOW_S)), "siglip_n": int(sw.get("embeddings_per_window", SIGLIP_N)),
-            "action": bool(action), "clip": bool(sw.get("clip", False)), "from": "desired state" if sw else "image settings"}
+    """User decision 2026-12-01: the desired state only gives scene_search's (optional) sample_interval_seconds = how
+    often a window starts; absent or shorter than a window -> back-to-back windows. Everything else is the CV's
+    (image settings): window length, SigLIP2 vectors per window, action scores, clip."""
+    b = next((b for b in bindings or [] if b.get("app") == "scene_search" and b.get("scope") == "full_frame"), None) or {}
+    interval = b.get("sample_interval_seconds")
+    return {"window_s": WINDOW_S, "siglip_n": SIGLIP_N, "action": ACTION, "clip": CLIP,
+            "interval_s": max(WINDOW_S, float(interval)) if interval else WINDOW_S,
+            "from": f"interval {interval:g} s from desired state" if interval else "no interval: back-to-back"}
 
 
 class Windows(threading.Thread):
@@ -288,7 +291,7 @@ class Windows(threading.Thread):
                         self.cv.notify()
             else:
                 self.stats["gaps"] += 1
-            self.win_start = end
+            self.win_start += int(self.conf["interval_s"] * 1e9)  # next window: management's interval (>= window length)
             if newest_pts - self.win_start > 2 * span:  # long gap in the stream: restart at the newest frame
                 self.win_start = newest_pts
 
@@ -409,5 +412,6 @@ def start_worker(name, paths, bindings):
     w.start()
     print(f"{time.strftime('%T')} {name}: scene windows on ({conf['from']}): {conf['window_s']:g} s windows, {FPS} frames/s "
           f"kept (height {HEIGHT}), SigLIP2 on {conf['siglip_n']} frame(s) per window, VideoMAE {'on' if conf['action'] else 'off'}, "
-          f"clip {'requested (not built yet)' if conf['clip'] else 'off'}; her interval/trigger scene samples off", flush=True)
+          f"clip {'requested (not built yet)' if conf['clip'] else 'off'}, a window every {conf['interval_s']:g} s; "
+          f"her interval/trigger scene samples off", flush=True)
     return w

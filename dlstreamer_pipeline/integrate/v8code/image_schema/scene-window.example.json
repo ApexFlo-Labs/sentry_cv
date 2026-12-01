@@ -8,14 +8,7 @@
     "embedding_profile_ids": [
       "siglip2-base-v1"
     ],
-    "scene_windows": {
-      "window_seconds": 4,
-      "embeddings_per_window": 4,
-      "action_profile_ids": [
-        "videomae-small-ssv2-v1"
-      ],
-      "clip": true
-    }
+    "sample_interval_seconds": 4
   },
   "analysed": {
     "observation": {
@@ -184,5 +177,6 @@
     "evidence_ids": [],
     "embedding_ids": []
   },
-  "embeddings_note": "SigLIP2 vector values are filled in by validate_contract.py (768 L2-normalized values each)"
+  "embeddings_note": "SigLIP2 vector values are filled in by validate_contract.py (768 L2-normalized values each)",
+  "cv_settings_note": "window length, SigLIP2 vectors per window, action scores and clip are CV image settings (SCENE_WINDOW_S, SCENE_SIGLIP_N, SCENE_ACTION, SCENE_CLIP), not desired state"
 }

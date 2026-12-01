@@ -19,10 +19,12 @@ compatibility:
   sceneWindowExtension:  # DRAFT 2026-12-01, needs management acceptance (see sceneWindows)
     status: draft_pending_management_acceptance
     additiveOnly: true
-    producedOnlyWhenDesiredStateAsks: true
+    producedOnlyWhenDesiredStateAsks: false  # produced for scene_search cameras when the CV image enables scene windows
+    producedOnlyForSceneSearchCameras: true
     unchangedForDeploymentsWithoutSceneWindows: all_payloads_identical_to_8.0
     newEnumValues: [scene_sample.trigger=window, evidence.evidence_type=clip, evidence.content_type=video/mp4]
-    newOptionalFields: [binding.scene_windows, scene_sample.window, scene_sample.action, evidence.clip_started_at, evidence.clip_ended_at]
+    newOptionalFields: [scene_sample.window, scene_sample.action, evidence.clip_started_at, evidence.clip_ended_at]
+    desiredStateChange: scene_search_sample_interval_seconds_no_longer_required_every_8.0_desired_state_stays_valid
     embeddingSchemaUnchanged: true  # action scores are not an embedding: the delivery agent requires L2-normalized embeddings
     managementIngestMustAcceptBeforeEnabling: true
 hardwareProfile: intel-core-ultra-285h
@@ -67,7 +69,7 @@ desiredState:
   geometry: reusable_camera_local_polygons_and_lines
   binding: one_use_case_id_per_app_instance_with_full_frame_or_geometry_scope
   outputProfiles: profile_ids_enable_attempts_not_guaranteed_results
-  controls: [camera_fps, use_case_scope, object_types, scene_sample_interval_seconds, embedding_profile_ids, scene_windows]
+  controls: [camera_fps, use_case_scope, object_types, scene_sample_interval_seconds, embedding_profile_ids]
   excludes: [tracker_age, detection_confidence, reassociation_similarity, face_size_gate, crop_algorithm, model_queue_limit, alert_rule, named_person_id]
   identity:
     deployment_id: immutable_management_key_equal_in_desired_state_observations_token_and_acknowledgements
@@ -146,16 +148,18 @@ embeddingRules:
   - semantic_on_scene_frame_has_null_presence_id_semantic_on_selected_subject_crop_has_subject_presence_id
 
 sceneWindows:  # DRAFT extension 2026-12-01 (user decisions; edge measures and sends, management searches and decides)
-  enabledBy: scene_search_binding_scene_windows
+  enabledBy: cv_image_setting_for_cameras_with_a_full_frame_scene_search_use_case
+  interval: scene_search_sample_interval_seconds_is_how_often_a_window_starts_absent_or_shorter_than_the_window_means_back_to_back_windows
+  cvDecides: [window_length, semantic_vectors_per_window, action_scores_on_or_off, clip_on_or_off]
   scope: full_frame_only
   window: consecutive_fixed_windows_of_window_seconds_by_stream_time_per_camera
   sourceOfTruth: one_window_owns_its_frames_every_vector_score_and_clip_of_the_window_comes_from_those_frames
   semantic: embeddings_per_window_siglip2_vectors_of_frames_spread_evenly_over_the_window_each_with_its_frame_time
-  action: when_action_profile_ids_lists_a_profile_scene_sample_action_carries_all_its_scores_on_frames_of_the_same_window_frames_started_ended_at_are_the_first_and_last_frame_used
+  action: when_the_cv_runs_an_action_profile_scene_sample_action_carries_all_its_scores_on_frames_of_the_same_window_frames_started_ended_at_are_the_first_and_last_frame_used
   actionScores: all_label_scores_of_the_profile_in_label_index_order_never_a_filtered_or_top_k_list
   actionLabels: fixed_per_profile_id_a_retrained_or_relabelled_model_gets_a_new_profile_id
   actionOnlyOnAnalysedWindow: true
-  clip: when_clip_true_the_original_compressed_video_covering_the_whole_window_without_re_encoding_may_start_at_the_previous_keyframe_clip_started_ended_at_are_its_real_times
+  clip: when_the_cv_sends_clips_the_original_compressed_video_covering_the_whole_window_without_re_encoding_may_start_at_the_previous_keyframe_clip_started_ended_at_are_its_real_times
   embeddingEvidence: window_vectors_reference_the_window_clip_when_sent_else_the_preview_frame
   previewFrame: one_frame_jpeg_from_inside_the_window
   sourceFrameId: every_evidence_and_embedding_of_a_window_carries_the_window_event_source_frame_id_the_exact_frame_of_a_vector_is_its_captured_at

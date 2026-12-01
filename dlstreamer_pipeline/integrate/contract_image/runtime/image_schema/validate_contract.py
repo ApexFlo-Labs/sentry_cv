@@ -234,15 +234,14 @@ assert all(p["profile_id"] != "videomae-small-ssv2-v1" for p in contract["embedd
 dims = {p["profile_id"]: p["dim"] for p in contract["embeddingProfiles"]}
 ds_window = copy.deepcopy(desired)
 ds_window["cameras"][0]["bindings"].append(sw["binding"])
-check(schemas["desired-state.schema.json"], ds_window)
-no_interval = copy.deepcopy(sw["binding"])
-assert "sample_interval_seconds" not in no_interval  # windows replace interval sampling
-geometry_window = copy.deepcopy(ds_window)
-geometry_window["cameras"][0]["bindings"][-1].update(scope="geometry", geometry_ids=[desired["cameras"][0]["geometry"]["zones"][0]["id"]])
-assert rejected(schemas["desired-state.schema.json"], geometry_window)  # windows are full-frame only
-other_app = copy.deepcopy(desired)
-other_app["cameras"][0]["bindings"][0]["scene_windows"] = sw["binding"]["scene_windows"]
-assert rejected(schemas["desired-state.schema.json"], other_app)  # only scene_search asks for windows
+check(schemas["desired-state.schema.json"], ds_window)  # a plain 8.0 scene_search binding
+no_interval = copy.deepcopy(ds_window)
+del no_interval["cameras"][0]["bindings"][-1]["sample_interval_seconds"]
+check(schemas["desired-state.schema.json"], no_interval)  # the interval is optional now
+extra = copy.deepcopy(ds_window)
+extra["cameras"][0]["bindings"][-1]["scene_windows"] = {"window_seconds": 4}
+assert rejected(schemas["desired-state.schema.json"], extra)  # windows are not described in the desired state
+assert "scene_windows" not in json.dumps(schemas["desired-state.schema.json"])
 
 obs = copy.deepcopy(sw["analysed"]["observation"])
 obs["action"]["scores"] = [1.0 / action_profile["dim"]] * action_profile["dim"]  # ALL scores (softmax), label order
@@ -273,7 +272,7 @@ for e in embeddings:
     assert e["evidence_id"] == clip["evidence_id"]  # ... and that frame is inside the clip
     assert e["source_frame_id"] == obs["source_frame_id"]  # children share the event's frame id (agent rule)
 semantic = [e for e in embeddings if e["kind"] == "semantic"]
-assert len(semantic) == len(embeddings) == sw["binding"]["scene_windows"]["embeddings_per_window"]
+assert len(semantic) == len(embeddings) >= 1  # vectors per window: a CV setting
 a = obs["action"]
 assert start <= utc(a["frames_started_at"]) < utc(a["frames_ended_at"]) <= end  # the action frames are the window's
 assert abs(sum(a["scores"]) - 1) < 1e-6 and len(a["scores"]) == action_profile["dim"]  # ALL scores, never a filtered list
@@ -299,7 +298,7 @@ assert rejected(schemas["evidence.schema.json"], bad)
 bad = copy.deepcopy(frames[0]); bad["content_type"] = "video/mp4"
 assert rejected(schemas["evidence.schema.json"], bad)
 assert ext["skippedWindow"] == "reported_with_status_skipped_pressure_and_no_evidence_or_embeddings"
-assert contract["compatibility"]["sceneWindowExtension"]["producedOnlyWhenDesiredStateAsks"] is True
+assert contract["compatibility"]["sceneWindowExtension"]["producedOnlyForSceneSearchCameras"] is True
 
 print(
     f"PASS: {len(schemas)} schemas, {len(events)} V7 wire examples, V8 desired state, "

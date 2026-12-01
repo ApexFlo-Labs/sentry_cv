@@ -30,7 +30,7 @@ PASS = ["CAMERAS_FILE", "APEXFABRIC_CAMERA_READY_DIR", "APEXFABRIC_WORKER_STOP_F
         # OPENCV_OPENCL_RUNTIME=disabled): with OpenCL, GPU load gave CL_OUT_OF_RESOURCES aborts of the engine (2026-11-24)
         "OPENCV_OPENCL_RUNTIME", "OCR_PREPROC", "PLATE_C", "MOTION_GATE", "ORIG_PIXELS", "TRACKER_TYPE", "REID_ON_NEW", "REID_INTERVAL", "FACE_RECONNECT", "FACE_MATCH", "FACE_HOLD_S", "BODY_EVERY",
         # scene windows (scene_windows.py; user decisions 2026-12-01), off unless SCENE_WINDOWS=1
-        "SCENE_WINDOWS", "SCENE_WINDOW_S", "SCENE_FPS", "SCENE_SIGLIP_N", "SCENE_SLOTS", "SCENE_ACTION", "SCENE_ACTION_DEVICE",
+        "SCENE_WINDOWS", "SCENE_WINDOW_S", "SCENE_FPS", "SCENE_SIGLIP_N", "SCENE_SLOTS", "SCENE_ACTION", "SCENE_ACTION_DEVICE", "SCENE_CLIP",
         "USECASE_GATES"]  # use-case gates (usecase_gates.py), on unless 0  # MOTION_GATE=0: motion gate off (test)  # OCR_PREPROC: OCR crop preparation (orig_pixels_patch.py)
 # DL Streamer 2026.2 setup_dls_env.sh (Ubuntu branch), as her runs sourced it
 DLS = {
