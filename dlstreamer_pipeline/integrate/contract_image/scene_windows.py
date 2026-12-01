@@ -47,8 +47,25 @@ def ring_bytes():
 
 
 # ---------------- engine side (integrate9.py, patched by scene_patch.py) ----------------
-def source_tap():
-    """Extra branch of the camera source bin (after its tee t, before the motion gate)."""
+def has_scene_search(bindings):
+    """Windows run only for a camera whose desired state has a full-frame scene_search use case (contract sceneWindows)."""
+    return any(b.get("app") == "scene_search" and b.get("scope") == "full_frame" for b in bindings or [])
+
+
+def wants(cam):
+    """Engine side: does this camera get the scene tap?"""
+    if not ENABLED:
+        return False
+    try:
+        return has_scene_search(cam["config"]["analytics"]["v8_events"]["v8"]["bindings"])
+    except (KeyError, TypeError):
+        return False
+
+
+def source_tap(cam):
+    """Extra branch of the camera source bin (after its tee t, before the motion gate); empty if not wanted."""
+    if not wants(cam):
+        return ""
     return (f" t. ! queue leaky=downstream max-size-buffers=2 ! videorate drop-only=true skip-to-first=true max-rate={FPS} "
             f"! vapostproc ! video/x-raw,format=BGRx,height={HEIGHT},pixel-aspect-ratio=1/1 "  # square pixels: width follows the
             f"! queue name=scenetail leaky=downstream max-size-buffers=2")  # camera aspect (1080p -> 398x224; without it 1920x224)
@@ -376,8 +393,11 @@ def _emit_window(v8, w, utc):
     return sent
 
 
-def start_worker(name, paths):
+def start_worker(name, paths, bindings):
     if not ENABLED or "scene_shm" not in paths:
+        return None
+    if not has_scene_search(bindings):
+        print(f"{time.strftime('%T')} {name}: scene windows not started: no full-frame scene_search use case", flush=True)
         return None
     w = Windows(name, paths)
     w.start()

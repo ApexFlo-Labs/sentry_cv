@@ -41,16 +41,19 @@ patch(root / "integrate9.py", [
      "        return parts\n\n    parts = []\n"),
     # source bin: the scene tap after the camera tee (before the motion gate)
     ("queue name=firetail leaky=downstream max-size-buffers=2\")\n",
-     "queue name=firetail leaky=downstream max-size-buffers=2\" + (scene_windows.source_tap() if scene_windows.ENABLED else \"\"))\n"),
+     "queue name=firetail leaky=downstream max-size-buffers=2\" + scene_windows.source_tap(cam))\n"),
     ("        cam[\"t0\"], cam[\"seen\"] = time.time(), False\n",
-     E + "            scene_windows.link_source(Gst, pipeline, cam, cg, drop_eos, log)\n"
+     "        if scene_windows.wants(cam):  # only cameras with a scene_search use case get the tap\n"
+     "            scene_windows.link_source(Gst, pipeline, cam, cg, drop_eos, log)\n"
      "        cam[\"t0\"], cam[\"seen\"] = time.time(), False\n"),
     ("        cam[\"bin\"].get_static_pad(\"fire\").unlink(cam[\"fsink\"])\n",
      "        cam[\"bin\"].get_static_pad(\"fire\").unlink(cam[\"fsink\"])\n"
-     + E + "            cam[\"bin\"].get_static_pad(\"scene\").unlink(cam[\"ssink\"])\n"),
+     "        if cam[\"bin\"].get_static_pad(\"scene\") is not None:\n"
+     "            cam[\"bin\"].get_static_pad(\"scene\").unlink(cam[\"ssink\"])\n"),
     ("        c[\"bin\"].get_static_pad(\"fire\").unlink(c[\"fsink\"])\n",
      "        c[\"bin\"].get_static_pad(\"fire\").unlink(c[\"fsink\"])\n"
-     + E + "            c[\"bin\"].get_static_pad(\"scene\").unlink(c[\"ssink\"])\n"),
+     "        if c[\"bin\"].get_static_pad(\"scene\") is not None:\n"
+     "            c[\"bin\"].get_static_pad(\"scene\").unlink(c[\"ssink\"])\n"),
     # cameras at start: the ring + its C writer
     ("LAY[\"ps\"], LAY[\"pb\"], LAY[\"js\"], LAY[\"jb\"], LAY[\"fs\"], LAY[\"fb\"])\n"
      "        sinkpad = lambda name: ctypes.c_void_p(hash(pipeline.get_by_name(",
@@ -113,9 +116,9 @@ patch(root / "event_worker_shm.py", [
     ("    secondary_policy = os.getenv(\"POLICY_SECONDARY_RATE\") == \"1\"\n    id_models = (v8.body, v8.gait, v8.scene)\n",
      "    secondary_policy = os.getenv(\"POLICY_SECONDARY_RATE\") == \"1\"\n"
      "    import scene_windows  # scene_patch.py\n"
-     "    if scene_windows.ENABLED:  # the scene windows replace her interval/trigger scene samples\n"
+     "    scene_worker = scene_windows.start_worker(name, paths, v8.bindings)  # None: no scene_search use case\n"
+     "    if scene_worker is not None:  # the scene windows replace her interval/trigger scene samples\n"
      "        v8.scene = None\n"
-     "    scene_worker = scene_windows.start_worker(name, paths)\n"
      "    from pipeline.v8_events import utc as _scene_utc\n"
      "    id_models = (v8.body, v8.gait, v8.scene)\n"),
     # main loop: finished windows -> scene_sample packages (her V8 code used from this thread only)
