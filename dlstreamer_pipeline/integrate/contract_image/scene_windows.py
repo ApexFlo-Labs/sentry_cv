@@ -43,8 +43,33 @@ SLOT_BYTES = MAX_W * HEIGHT * 4
 HDR = 1024
 
 
+CLIP_MAX = 12 << 20          # one window's MP4 handed engine -> camera process (shared memory, after the frame slots)
+CLIP_RING = 24 << 20         # compressed video kept per camera in the engine (C ring; ~15 s or more at camera bitrates)
+CLIP_UNITS = 4096            # as cclip.c
+# scene shared-memory header int64 slots for the clip request/response (cscene.c uses [0..4])
+H_REQ, H_START, H_END, H_RESP, H_STATUS, H_SIZE, H_CSTART, H_CEND, H_W, H_H = 16, 17, 18, 20, 21, 22, 23, 24, 25, 26
+
+
 def ring_bytes():
+    return HDR + SLOTS * (64 + SLOT_BYTES) + (CLIP_MAX if CLIP else 0)
+
+
+def clip_offset():
     return HDR + SLOTS * (64 + SLOT_BYTES)
+
+
+def clip_source(src):
+    """SCENE_CLIP=1: the camera's compressed stream is parsed once and split BEFORE the decoder: one copy to the
+    decoder as before, one to the clip ring (cclip.c). Off: the source is unchanged."""
+    if not CLIP or not src.endswith(" ! decodebin3"):
+        return src
+    return (src[:-len(" ! decodebin3")] + " ! parsebin ! capsfilter caps=\"video/x-h264;video/x-h265\" ! tee name=ct "
+            "! queue name=ctq max-size-buffers=64 max-size-bytes=0 max-size-time=0 ! decodebin3")
+
+
+def _clip_tail():
+    return (" ct. ! queue name=clipq leaky=downstream max-size-buffers=256 max-size-bytes=0 max-size-time=0 "
+            "! fakesink name=clipsink sync=false async=false enable-last-sample=false") if CLIP else ""
 
 
 # ---------------- engine side (integrate9.py, patched by scene_patch.py) ----------------
@@ -66,7 +91,8 @@ def source_tap(cam):
         return ""
     return (f" t. ! queue name=sceneq leaky=downstream max-size-buffers=2 ! videorate drop-only=true skip-to-first=true max-rate={FPS} "
             f"! vapostproc ! video/x-raw,format=BGRx,height={HEIGHT},pixel-aspect-ratio=1/1 "  # square pixels: width follows the
-            f"! queue name=scenetail leaky=downstream max-size-buffers=2")  # camera aspect (1080p -> 398x224; without it 1920x224)
+            f"! queue name=scenetail leaky=downstream max-size-buffers=2"  # camera aspect (1080p -> 398x224; without it 1920x224)
+            + _clip_tail())
 
 
 def sink_element(n):
@@ -102,6 +128,127 @@ def link_source(Gst, pipeline, cam, cg, drop_eos, log):
     if result != Gst.PadLinkReturn.OK:
         log(f"{cam['name']}: scene link failed: {result.value_nick}")
     cg.cscene_reset(ctypes.c_void_p(cam["cscene"]))
+    clipsink = cam["bin"].get_by_name("clipsink")
+    if clipsink is not None:  # SCENE_CLIP=1: compressed-video ring of this camera (kept across source rebuilds, reset)
+        cg.cclip_new.restype = ctypes.c_void_p
+        cg.cclip_new.argtypes = [ctypes.c_long]
+        cg.cclip_attach.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cg.cclip_reset.argtypes = [ctypes.c_void_p]
+        cg.cclip_collect.restype = ctypes.c_long
+        cg.cclip_collect.argtypes = [ctypes.c_void_p, ctypes.c_longlong, ctypes.c_longlong, ctypes.c_void_p, ctypes.c_long,
+                                     ctypes.c_void_p, ctypes.c_long]
+        if "cclip" not in cam:
+            cam["cclip"] = cg.cclip_new(CLIP_RING)
+        cg.cclip_reset(ctypes.c_void_p(cam["cclip"]))
+        cg.cclip_attach(ctypes.c_void_p(cam["cclip"]), ctypes.c_void_p(hash(clipsink.get_static_pad("sink"))))
+        _clip_server(Gst, cg, cam, log)
+
+
+_CLIP_CAMS = {}
+
+
+def _clip_server(Gst, cg, cam, log):
+    """Engine: one thread answers every camera's clip requests (a request per window, at most one open per camera)."""
+    _CLIP_CAMS[cam["n"]] = cam
+    if _CLIP_CAMS.get("_thread"):
+        return
+    import threading
+    t = threading.Thread(target=_serve_clips, args=(Gst, cg, log), name="scene-clips", daemon=True)
+    _CLIP_CAMS["_thread"] = t
+    t.start()
+
+
+def _serve_clips(Gst, cg, log):
+    import ctypes
+    import tempfile
+    out = np.empty(CLIP_MAX, dtype=np.uint8)
+    meta = np.empty(5 * CLIP_UNITS, dtype=np.int64)
+    tmp = tempfile.mkdtemp(prefix="scene-clips-")
+    served = failed = 0
+    last_log = time.time()
+    while True:
+        busy = False
+        for n, cam in list(_CLIP_CAMS.items()):
+            if n == "_thread" or cam.get("scene_shm") is None or cam.get("bin") is None:
+                continue
+            h = np.ndarray((HDR // 8,), dtype=np.int64, buffer=cam["scene_shm"].buf)
+            seq = int(h[H_REQ])
+            if seq <= cam.get("clip_done", 0):
+                continue
+            busy = True
+            start, end = int(h[H_START]), int(h[H_END])
+            status, size, cs, ce, w, hh = -9, 0, 0, 0, 0, 0
+            try:
+                k = -2
+                for _ in range(20):  # the end of the window may still be on its way (decode order): wait up to ~1 s
+                    k = cg.cclip_collect(ctypes.c_void_p(cam["cclip"]), start, end, out.ctypes.data, CLIP_MAX,
+                                         meta.ctypes.data, CLIP_UNITS)
+                    if k != -2:
+                        break
+                    time.sleep(0.05)
+                if k > 0:
+                    body, cs, ce, w, hh = _mux(Gst, cam, out, meta, k, f"{tmp}/{n}.mp4")
+                    size = len(body)
+                    if size > CLIP_MAX:
+                        status = -3
+                    else:
+                        np.ndarray((size,), dtype=np.uint8, buffer=cam["scene_shm"].buf, offset=clip_offset())[:] = \
+                            np.frombuffer(body, dtype=np.uint8)
+                        status = k
+                else:
+                    status = k
+            except Exception as exc:  # noqa: BLE001
+                status = -9
+                if failed < 5:
+                    log(f"{cam.get('name')}: scene clip failed: {type(exc).__name__}: {exc}")
+            served += status > 0
+            failed += status <= 0
+            h[H_STATUS], h[H_SIZE], h[H_CSTART], h[H_CEND], h[H_W], h[H_H] = status, size, cs, ce, w, hh
+            cam["clip_done"] = seq
+            h[H_RESP] = seq  # last: the camera process reads the fields after seeing its sequence here
+        if time.time() - last_log >= 30:
+            last_log = time.time()
+            log(f"scene clips: served {served}, failed {failed}")
+        if not busy:
+            time.sleep(0.02)
+
+
+def _mux(Gst, cam, out, meta, k, path):
+    """Remux k compressed units (no decode, no re-encode) into an MP4; returns (bytes, start_pts, end_pts, w, h)."""
+    caps = cam["bin"].get_by_name("clipsink").get_static_pad("sink").get_current_caps()
+    st = caps.get_structure(0)
+    parser = "h265parse" if st.get_name() == "video/x-h265" else "h264parse"
+    ok_w, w = st.get_int("width")
+    ok_h, hh = st.get_int("height")
+    units = meta[:5 * k].reshape(k, 5)
+    pts = units[:, 0]
+    base = int(pts[pts >= 0].min())
+    pipe = Gst.parse_launch(f"appsrc name=src format=time ! {parser} ! mp4mux ! filesink location={path}")
+    src = pipe.get_by_name("src")
+    src.set_property("caps", caps)
+    pipe.set_state(Gst.State.PLAYING)
+    off, end_pts = 0, base
+    for p, d, dur, key, size in units:
+        buf = Gst.Buffer.new_wrapped(out[off:off + size].tobytes())
+        off += int(size)
+        buf.pts = int(p - base) if p >= 0 else Gst.CLOCK_TIME_NONE
+        buf.dts = int(d - base) if d >= 0 and d >= base else Gst.CLOCK_TIME_NONE
+        if dur >= 0:
+            buf.duration = int(dur)
+            end_pts = max(end_pts, int(p + dur))
+        else:
+            end_pts = max(end_pts, int(p))
+        if not key:
+            buf.set_flags(Gst.BufferFlags.DELTA_UNIT)
+        src.emit("push-buffer", buf)
+    src.emit("end-of-stream")
+    msg = pipe.get_bus().timed_pop_filtered(5 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+    pipe.set_state(Gst.State.NULL)
+    if msg is None or msg.type == Gst.MessageType.ERROR:
+        raise RuntimeError("mp4 remux failed" if msg is None else msg.parse_error()[0].message)
+    with open(path, "rb") as f:
+        body = f.read()
+    return body, base, end_pts, int(w if ok_w else 0), int(hh if ok_h else 0)
 
 
 def worker_paths(cam, requests, responses):
@@ -179,7 +326,7 @@ class Ring:
 class SceneWindow:
     """One analysed time window: the source of truth for its embeddings, action scores and clip."""
     __slots__ = ("window_id", "camera", "start_pts", "end_pts", "start_real", "end_real", "frames", "siglip", "ms",
-                 "action", "action_pts", "status")
+                 "action", "action_pts", "status", "clip")
 
     def __init__(self, camera, frames, start_pts, end_pts):
         self.window_id = str(uuid.uuid4())
@@ -192,6 +339,7 @@ class SceneWindow:
         self.action_pts = []                     # timestamps of the 16 frames VideoMAE saw
         self.ms = {}
         self.status = "analysed"                 # or "skipped_pressure" (contract: reported, never silently dropped)
+        self.clip = None                         # (mp4 bytes, start_pts, end_pts, width, height) from the engine
 
 
 def pick(n, k):
@@ -239,7 +387,8 @@ class Windows(threading.Thread):
         self.pending = None
         self.cv = threading.Condition()
         self.stats = {"windows": 0, "analysed": 0, "skipped_busy": 0, "gaps": 0, "frames": 0, "siglip": 0, "ms_siglip": 0.0,
-                      "ms_window": 0.0, "action": 0, "ms_action": 0.0, "sent": 0, "sent_skipped": 0, "send_errors": 0}
+                      "ms_window": 0.0, "action": 0, "ms_action": 0.0, "sent": 0, "sent_skipped": 0, "send_errors": 0,
+                      "clips": 0, "clip_failed": 0, "clip_bytes": 0, "ms_clip": 0.0}
         import queue
         self.done = queue.Queue(maxsize=64)  # finished windows -> the camera's main loop (the only thread using her V8 code)
         self.last_top = ""
@@ -268,7 +417,9 @@ class Windows(threading.Thread):
                       f"SigLIP2 {s['siglip']} ({s['ms_siglip'] / max(s['siglip'], 1):.0f} ms each), VideoMAE {s['action']} "
                       f"({s['ms_action'] / max(s['action'], 1):.0f} ms each, last top: {self.last_top}), window done in "
                       f"{s['ms_window'] / n:.0f} ms, ring missed {self.ring.missed} | sent {s['sent']} "
-                      f"(skipped reported {s['sent_skipped']}, errors {s['send_errors']})", flush=True)
+                      f"(skipped reported {s['sent_skipped']}, errors {s['send_errors']}) | clips {s['clips']} "
+                      f"({s['clip_bytes'] / max(s['clips'], 1) / 1e6:.2f} MB, {s['ms_clip'] / max(s['clips'], 1):.0f} ms each), "
+                      f"clip failed {s['clip_failed']}", flush=True)
             time.sleep(0.05)
 
     def _close_windows(self, newest_pts):
@@ -320,6 +471,10 @@ class Windows(threading.Thread):
                     self.stats["action"] += 1
                     top = int(window.action.argmax())
                     self.last_top = f"{self.labels[top] if top < len(self.labels) else top} {window.action[top]:.2f}"
+                if self.conf["clip"]:
+                    t = time.perf_counter()
+                    window.clip = self._request_clip(window)
+                    self.stats["ms_clip"] += (time.perf_counter() - t) * 1000
                 self.stats["analysed"] += 1
             except Exception as exc:  # noqa: BLE001
                 print(f"{time.strftime('%T')} {self.name_}: scene window error: {type(exc).__name__}: {exc}", flush=True)
@@ -328,6 +483,27 @@ class Windows(threading.Thread):
             self._hand_over(window)
             with self.cv:
                 self.pending = None
+
+    def _request_clip(self, window):
+        """Ask the engine for the window's clip (its own compressed video, remuxed); None if it cannot be made."""
+        h = self.ring.h
+        seq = int(h[H_REQ]) + 1
+        h[H_START], h[H_END] = window.start_pts, window.end_pts
+        h[H_REQ] = seq
+        deadline = time.time() + 5
+        while int(h[H_RESP]) != seq:
+            if time.time() > deadline:
+                self.stats["clip_failed"] += 1
+                return None
+            time.sleep(0.01)
+        status, size = int(h[H_STATUS]), int(h[H_SIZE])
+        if status <= 0 or size <= 0:
+            self.stats["clip_failed"] += 1
+            return None
+        body = bytes(self.ring.shm.buf[clip_offset():clip_offset() + size])
+        self.stats["clips"] += 1
+        self.stats["clip_bytes"] += size
+        return body, int(h[H_CSTART]), int(h[H_CEND]), int(h[H_W]), int(h[H_H])
 
     def _hand_over(self, window):
         try:
@@ -366,8 +542,9 @@ def _emit_window(v8, w, utc):
         return 0
     frame_s = 1.0 / FPS
     times = {pts: t_real / 1e9 for pts, t_real, _ in w.frames}
-    t_start = w.start_real / 1e9
-    t_end = max(w.end_real / 1e9 + frame_s, t_start + frame_s)
+    p0, r0 = w.frames[0][0], w.frames[0][1] / 1e9
+    real = lambda pts: r0 + (pts - p0) / 1e9  # noqa: E731  stream time -> wall clock (same camera timeline)
+    t_start, t_end = real(w.start_pts), real(w.end_pts)
     fid = lambda pts: f"{v8.camera_id}:scene:{pts // 1000000}"  # noqa: E731  stream time in ms
     mid_pts, _, mid_frame = w.frames[len(w.frames) // 2]
     sent = 0
@@ -394,9 +571,22 @@ def _emit_window(v8, w, utc):
                                "frame_count": len(w.action_pts)}
         if not embeddings:
             continue  # contract: an analysed window carries its vectors
-        event["evidence_ids"] = [media[0]["evidence_id"]]
+        evidence = [media]
+        if w.clip is not None:  # the window's clip; the vectors point into it (contract: their frames are in the clip)
+            import hashlib
+            body, cs, ce, cw, ch = w.clip
+            clip_meta = {"schema_version": "7.0", "evidence_id": str(uuid.uuid4()), "observation_id": event["observation_id"],
+                         "evidence_type": "clip", "captured_at": utc(real(cs)), "source_frame_id": fid(mid_pts),
+                         "source_bbox_normalized": None, "content_type": "video/mp4", "width": max(1, cw),
+                         "height": max(1, ch), "size_bytes": len(body),
+                         "sha256": "sha256:" + hashlib.sha256(body).hexdigest(),
+                         "clip_started_at": utc(real(cs)), "clip_ended_at": utc(real(ce))}  # real times, never stretched
+            evidence.append((clip_meta, body))
+            for e in embeddings:
+                e["evidence_id"] = clip_meta["evidence_id"]
+        event["evidence_ids"] = [m[0]["evidence_id"] for m in evidence]
         event["embedding_ids"] = [e["embedding_id"] for e in embeddings]
-        v8._persist(event, [media], embeddings)
+        v8._persist(event, evidence, embeddings)
         sent += 1
     return sent
 

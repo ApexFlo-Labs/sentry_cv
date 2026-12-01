@@ -88,6 +88,7 @@ if len(sys.argv) > 3:
     _, win.action_pts = sw.action_crops(frames)
     p = rng.random(174).astype(np.float64)
     win.action = p / p.sum()
+    win.clip = (b"\x00\x00\x00\x18ftypisom-fake-mp4", -300_000_000, 4_000_000_000, 1920, 1080)  # keyframe 0.3 s before
     skip = sw.SceneWindow("cam01", frames[10:11], 4_000_000_000, 8_000_000_000)
     skip.status = "skipped_pressure"
     assert sw._emit_window(v8, win, utc) == 1 and sw._emit_window(v8, skip, utc) == 1
@@ -98,6 +99,10 @@ if len(sys.argv) > 3:
         assert not errors, f"{name}: {errors[0].message}"
     assert ev["trigger"] == "window" and ev["window"]["status"] == "analysed" and ev["window"]["frame_count"] == 20
     assert len(embs) == 4 and all(e["kind"] == "semantic" for e in embs)
+    clip = [m[0] for m in media if m[0]["evidence_type"] == "clip"]
+    assert len(clip) == 1 and clip[0]["content_type"] == "video/mp4" and len(ev["evidence_ids"]) == 2
+    assert clip[0]["clip_started_at"] <= ev["window"]["started_at"] and clip[0]["clip_ended_at"] >= ev["window"]["ended_at"]
+    assert all(e["evidence_id"] == clip[0]["evidence_id"] for e in embs)  # vectors point into the clip
     assert len(ev["action"]["scores"]) == 174 and abs(sum(ev["action"]["scores"]) - 1) < 1e-4
     assert ev2["window"]["status"] == "skipped_pressure" and not media2 and not embs2 and ev2["evidence_ids"] == []
     assert "action" not in ev2
@@ -108,6 +113,6 @@ if len(sys.argv) > 3:
     for child in [m[0] for m in media] + embs:  # the delivery agent's association rule
         for f in ("deployment_id", "camera_id", "stream_session_id", "source_frame_id", "presence_id", "use_case_id"):
             assert f not in child or f not in ev or child[f] == ev[f], f"{f} association mismatch"
-    print("package check PASS: analysed window (1 frame, 4 SigLIP2, 174 action scores) + skipped window match the contract")
+    print("package check PASS: analysed window (1 frame, 1 clip, 4 SigLIP2, 174 action scores) + skipped window match the contract")
 print("SELFTEST PASS")
 os._exit(0)

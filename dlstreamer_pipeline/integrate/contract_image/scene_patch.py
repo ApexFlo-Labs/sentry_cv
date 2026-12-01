@@ -27,9 +27,10 @@ def patch(path, edits):
 
 root = Path(sys.argv[1])
 cg = root / "gatesc" / "cgates.c"
-cg.write_text(cg.read_text(encoding="utf-8") + (Path(__file__).resolve().parent / "cscene.c").read_text(encoding="utf-8"),
-              encoding="utf-8")
-print(f"appended cscene.c to {cg}")
+for _c in ("cscene.c", "cclip.c"):
+    cg.write_text(cg.read_text(encoding="utf-8") + (Path(__file__).resolve().parent / _c).read_text(encoding="utf-8"),
+                  encoding="utf-8")
+    print(f"appended {_c} to {cg}")
 
 E = "        if scene_windows.ENABLED:\n"
 patch(root / "integrate9.py", [
@@ -39,6 +40,10 @@ patch(root / "integrate9.py", [
     ("        return parts\n\n    parts = []\n",
      E + "            parts.append(scene_windows.sink_element(n))\n"
      "        return parts\n\n    parts = []\n"),
+    # SCENE_CLIP=1: the compressed stream is split before the decoder (clip ring); off: source unchanged
+    ("        desc = (f\"{_src} ! vapostproc name=srcpp",
+     "        _src = scene_windows.clip_source(_src)  # scene_patch.py\n"
+     "        desc = (f\"{_src} ! vapostproc name=srcpp"),
     # source bin: the scene tap after the camera tee (before the motion gate)
     ("queue name=firetail leaky=downstream max-size-buffers=2\")\n",
      "queue name=firetail leaky=downstream max-size-buffers=2\" + scene_windows.source_tap(cam))\n"),
@@ -125,4 +130,23 @@ patch(root / "event_worker_shm.py", [
     ("        newest = int(H[0])\n        if newest > last_main:\n",
      "        scene_windows.emit(scene_worker, v8, _scene_utc)\n"
      "        newest = int(H[0])\n        if newest > last_main:\n"),
+])
+
+# multipart: every evidence part with its own content type (a clip is video/mp4, not image/jpeg)
+_TYPES = ('_types = {e["part_name"]: e["metadata"]["content_type"] for e in request["manifest"].get("evidence", [])}')
+patch(root / "v8code" / "pipeline" / "sentinel_v8_handoff.py", [
+    ('    for part_name, body in request["evidence_parts"]:\n        chunks.extend([\n',
+     '    ' + _TYPES + '  # scene_patch.py\n'
+     '    for part_name, body in request["evidence_parts"]:\n        chunks.extend([\n'),
+    ('            f"filename=\\"{part_name}.jpg\\"\\r\\nContent-Type: image/jpeg\\r\\n\\r\\n".encode("ascii"),\n',
+     '            f"filename=\\"{part_name}.{\'mp4\' if _types.get(part_name) == \'video/mp4\' else \'jpg\'}\\"\\r\\n"\n'
+     '            f"Content-Type: {_types.get(part_name, \'image/jpeg\')}\\r\\n\\r\\n".encode("ascii"),\n'),
+])
+patch(root / "pkgshm.py", [
+    ('        for part_name, body in request["evidence_parts"]:\n            parts.extend(',
+     '        ' + _TYPES + '  # scene_patch.py\n'
+     '        for part_name, body in request["evidence_parts"]:\n            parts.extend('),
+    ('                          f"filename=\\"{part_name}.jpg\\"\\r\\nContent-Type: image/jpeg\\r\\n\\r\\n".encode("ascii"),\n',
+     '                          f"filename=\\"{part_name}.{\'mp4\' if _types.get(part_name) == \'video/mp4\' else \'jpg\'}\\"\\r\\n"\n'
+     '                          f"Content-Type: {_types.get(part_name, \'image/jpeg\')}\\r\\n\\r\\n".encode("ascii"),\n'),
 ])
