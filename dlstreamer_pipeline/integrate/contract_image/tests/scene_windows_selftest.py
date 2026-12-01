@@ -27,7 +27,7 @@ def write(n, pts_ns, value):
     h[0] = n
 
 
-w = sw.Windows("selftest", {"scene_shm": shm.name})
+w = sw.Windows("selftest", {"scene_shm": shm.name}, dict(sw.settings([]), clip=False))  # no engine here to cut clips
 w.start()
 fps, seconds = sw.FPS, 13  # 13 s of stream at SCENE_FPS -> 3 closed 4 s windows
 for n in range(1, fps * seconds + 1):
@@ -91,8 +91,12 @@ if len(sys.argv) > 3:
     win.clip = (b"\x00\x00\x00\x18ftypisom-fake-mp4", -300_000_000, 4_000_000_000, 1920, 1080)  # keyframe 0.3 s before
     skip = sw.SceneWindow("cam01", frames[10:11], 4_000_000_000, 8_000_000_000)
     skip.status = "skipped_pressure"
-    assert sw._emit_window(v8, win, utc) == 1 and sw._emit_window(v8, skip, utc) == 1
-    (ev, media, embs), (ev2, media2, embs2) = sent
+    noclip = sw.SceneWindow("cam01", frames, 0, 4_000_000_000)
+    noclip.siglip = list(win.siglip)
+    assert sw._emit_window(v8, win, utc) == 1 and sw._emit_window(v8, skip, utc) == 1 and sw._emit_window(v8, noclip, utc) == 1
+    (ev, media, embs), (ev2, media2, embs2), (ev3, media3, embs3) = sent
+    assert [m[0]["evidence_type"] for m in media3] == ["frame"] and all(e["evidence_id"] == media3[0][0]["evidence_id"] for e in embs3)
+    assert not list(schema["evidence"].iter_errors(media3[0][0]))  # fallback frame (clip could not be made)
     for name, item in [("observation", ev), ("observation", ev2)] + [("evidence", m[0]) for m in media] + \
                       [("embedding", e) for e in embs]:
         errors = sorted(schema[name].iter_errors(item), key=str)
@@ -100,7 +104,7 @@ if len(sys.argv) > 3:
     assert ev["trigger"] == "window" and ev["window"]["status"] == "analysed" and ev["window"]["frame_count"] == 20
     assert len(embs) == 4 and all(e["kind"] == "semantic" for e in embs)
     clip = [m[0] for m in media if m[0]["evidence_type"] == "clip"]
-    assert len(clip) == 1 and clip[0]["content_type"] == "video/mp4" and len(ev["evidence_ids"]) == 2
+    assert len(clip) == 1 and clip[0]["content_type"] == "video/mp4" and len(ev["evidence_ids"]) == 1  # only the clip
     assert clip[0]["clip_started_at"] <= ev["window"]["started_at"] and clip[0]["clip_ended_at"] >= ev["window"]["ended_at"]
     assert all(e["evidence_id"] == clip[0]["evidence_id"] for e in embs)  # vectors point into the clip
     assert len(ev["action"]["scores"]) == 174 and abs(sum(ev["action"]["scores"]) - 1) < 1e-4
@@ -113,6 +117,6 @@ if len(sys.argv) > 3:
     for child in [m[0] for m in media] + embs:  # the delivery agent's association rule
         for f in ("deployment_id", "camera_id", "stream_session_id", "source_frame_id", "presence_id", "use_case_id"):
             assert f not in child or f not in ev or child[f] == ev[f], f"{f} association mismatch"
-    print("package check PASS: analysed window (1 frame, 1 clip, 4 SigLIP2, 174 action scores) + skipped window match the contract")
+    print("package check PASS: window with its clip only (4 SigLIP2 into the clip, 174 action scores), window without clip (fallback frame), skipped window: all match the contract")
 print("SELFTEST PASS")
 os._exit(0)

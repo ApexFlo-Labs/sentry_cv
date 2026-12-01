@@ -258,8 +258,11 @@ clips = [e for e in sw["analysed"]["evidence"] if e["evidence_type"] == "clip"]
 assert len(clips) == 1
 clip = clips[0]
 assert utc(clip["clip_started_at"]) <= start and utc(clip["clip_ended_at"]) >= end  # the clip covers the whole window
-frames = [e for e in sw["analysed"]["evidence"] if e["evidence_type"] == "frame"]
-assert all(start <= utc(e["captured_at"]) <= end for e in frames)
+assert len(sw["analysed"]["evidence"]) == 1  # the window sends its clip, no extra picture
+fallback = sw["clip_fallback_frame_example"]  # only when the clip cannot be made
+check(schemas["evidence.schema.json"], fallback)
+assert start <= utc(fallback["captured_at"]) <= end
+frames = [fallback]
 embeddings = copy.deepcopy(sw["analysed"]["embeddings"])
 assert [e["embedding_id"] for e in embeddings] == obs["embedding_ids"]
 for e in embeddings:

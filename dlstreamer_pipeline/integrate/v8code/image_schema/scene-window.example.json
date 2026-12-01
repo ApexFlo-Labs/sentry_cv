@@ -33,7 +33,6 @@
         "frame_count": 20
       },
       "evidence_ids": [
-        "c3c3c3c3-0000-4000-8000-000000000003",
         "c3c3c3c3-0000-4000-8000-000000000004"
       ],
       "embedding_ids": [
@@ -54,20 +53,6 @@
       }
     },
     "evidence": [
-      {
-        "schema_version": "7.0",
-        "evidence_id": "c3c3c3c3-0000-4000-8000-000000000003",
-        "observation_id": "a1a1a1a1-0000-4000-8000-000000000001",
-        "evidence_type": "frame",
-        "captured_at": "2026-12-01T10:00:06Z",
-        "source_frame_id": "entrance-camera:80",
-        "source_bbox_normalized": null,
-        "content_type": "image/jpeg",
-        "width": 1920,
-        "height": 1080,
-        "size_bytes": 180000,
-        "sha256": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
-      },
       {
         "schema_version": "7.0",
         "evidence_id": "c3c3c3c3-0000-4000-8000-000000000004",
@@ -178,5 +163,19 @@
     "embedding_ids": []
   },
   "embeddings_note": "SigLIP2 vector values are filled in by validate_contract.py (768 L2-normalized values each)",
-  "cv_settings_note": "window length, SigLIP2 vectors per window, action scores and clip are CV image settings (SCENE_WINDOW_S, SCENE_SIGLIP_N, SCENE_ACTION, SCENE_CLIP), not desired state"
+  "cv_settings_note": "window length, SigLIP2 vectors per window and action scores are CV image settings (SCENE_WINDOW_S, SCENE_SIGLIP_N, SCENE_ACTION); the clip is always sent",
+  "clip_fallback_frame_example": {
+    "schema_version": "7.0",
+    "evidence_id": "c3c3c3c3-0000-4000-8000-000000000003",
+    "observation_id": "a1a1a1a1-0000-4000-8000-000000000001",
+    "evidence_type": "frame",
+    "captured_at": "2026-12-01T10:00:06Z",
+    "source_frame_id": "entrance-camera:80",
+    "source_bbox_normalized": null,
+    "content_type": "image/jpeg",
+    "width": 1920,
+    "height": 1080,
+    "size_bytes": 180000,
+    "sha256": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  }
 }

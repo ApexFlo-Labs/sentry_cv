@@ -33,7 +33,7 @@ if ACTION_DEVICE.upper().startswith("CPU"):
     raise RuntimeError("SCENE_ACTION_DEVICE=CPU: no model runs on the CPU (user rule); use GPU or NPU")
 ACTION_DIR = None                                      # set by the engine (models folder); passed to the camera processes
 ACTION_FRAMES = 16
-CLIP = ENABLED and os.getenv("SCENE_CLIP") == "1"      # the window's clip (S4, not built yet)
+CLIP = ENABLED                                         # every window sends its clip (user decision 2026-12-01: no switch)
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32) * 255  # VideoMAE preprocessor_config.json (ImageNet)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32) * 255
 HEIGHT = 224
@@ -59,7 +59,7 @@ def clip_offset():
 
 
 def clip_source(src):
-    """SCENE_CLIP=1: the camera's compressed stream is parsed once and split BEFORE the decoder: one copy to the
+    """Scene windows on: the camera's compressed stream is parsed once and split BEFORE the decoder: one copy to the
     decoder as before, one to the clip ring (cclip.c). Off: the source is unchanged."""
     if not CLIP or not src.endswith(" ! decodebin3"):
         return src
@@ -129,7 +129,7 @@ def link_source(Gst, pipeline, cam, cg, drop_eos, log):
         log(f"{cam['name']}: scene link failed: {result.value_nick}")
     cg.cscene_reset(ctypes.c_void_p(cam["cscene"]))
     clipsink = cam["bin"].get_by_name("clipsink")
-    if clipsink is not None:  # SCENE_CLIP=1: compressed-video ring of this camera (kept across source rebuilds, reset)
+    if clipsink is not None:  # compressed-video ring of this camera (kept across source rebuilds, reset)
         cg.cclip_new.restype = ctypes.c_void_p
         cg.cclip_new.argtypes = [ctypes.c_long]
         cg.cclip_attach.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
@@ -557,9 +557,23 @@ def _emit_window(v8, w, utc):
             v8._persist(event)
             sent += 1
             continue
-        media = v8._evidence(event, fid(mid_pts), mid_frame, "frame", None, mid_frame.shape, times[mid_pts])
-        # every child carries the window event's source_frame_id (agent association rule); its own frame is its captured_at
-        embeddings = [v8._embedding(event, media[0], fid(mid_pts), vector, "siglip2-base-v1", "semantic", times[pts], None)
+        # user decision 2026-12-01: the window sends its clip (no extra picture); only when the clip could not be made
+        # (e.g. no keyframe yet after a reconnect) one frame of the window is sent so the vectors still have their evidence
+        if w.clip is not None:
+            import hashlib
+            body, cs, ce, cw, ch = w.clip
+            clip_meta = {"schema_version": "7.0", "evidence_id": str(uuid.uuid4()), "observation_id": event["observation_id"],
+                         "evidence_type": "clip", "captured_at": utc(real(cs)), "source_frame_id": fid(mid_pts),
+                         "source_bbox_normalized": None, "content_type": "video/mp4", "width": max(1, cw),
+                         "height": max(1, ch), "size_bytes": len(body),
+                         "sha256": "sha256:" + hashlib.sha256(body).hexdigest(),
+                         "clip_started_at": utc(real(cs)), "clip_ended_at": utc(real(ce))}  # real times, never stretched
+            evidence = [(clip_meta, body)]
+        else:
+            evidence = [v8._evidence(event, fid(mid_pts), mid_frame, "frame", None, mid_frame.shape, times[mid_pts])]
+        # every child carries the window event's source_frame_id (agent association rule); its own frame is its captured_at;
+        # the vectors point into the clip (their frames are in it), or to the fallback frame
+        embeddings = [v8._embedding(event, evidence[0][0], fid(mid_pts), vector, "siglip2-base-v1", "semantic", times[pts], None)
                       for pts, vector in w.siglip]
         if w.action is not None:  # in the event itself (contract: not an embedding; the agent wants L2-normalized ones)
             a_times = [times[p] for p in w.action_pts]
@@ -571,19 +585,6 @@ def _emit_window(v8, w, utc):
                                "frame_count": len(w.action_pts)}
         if not embeddings:
             continue  # contract: an analysed window carries its vectors
-        evidence = [media]
-        if w.clip is not None:  # the window's clip; the vectors point into it (contract: their frames are in the clip)
-            import hashlib
-            body, cs, ce, cw, ch = w.clip
-            clip_meta = {"schema_version": "7.0", "evidence_id": str(uuid.uuid4()), "observation_id": event["observation_id"],
-                         "evidence_type": "clip", "captured_at": utc(real(cs)), "source_frame_id": fid(mid_pts),
-                         "source_bbox_normalized": None, "content_type": "video/mp4", "width": max(1, cw),
-                         "height": max(1, ch), "size_bytes": len(body),
-                         "sha256": "sha256:" + hashlib.sha256(body).hexdigest(),
-                         "clip_started_at": utc(real(cs)), "clip_ended_at": utc(real(ce))}  # real times, never stretched
-            evidence.append((clip_meta, body))
-            for e in embeddings:
-                e["evidence_id"] = clip_meta["evidence_id"]
         event["evidence_ids"] = [m[0]["evidence_id"] for m in evidence]
         event["embedding_ids"] = [e["embedding_id"] for e in embeddings]
         v8._persist(event, evidence, embeddings)
@@ -602,6 +603,6 @@ def start_worker(name, paths, bindings):
     w.start()
     print(f"{time.strftime('%T')} {name}: scene windows on ({conf['from']}): {conf['window_s']:g} s windows, {FPS} frames/s "
           f"kept (height {HEIGHT}), SigLIP2 on {conf['siglip_n']} frame(s) per window, VideoMAE {'on' if conf['action'] else 'off'}, "
-          f"clip {'requested (not built yet)' if conf['clip'] else 'off'}, a window every {conf['interval_s']:g} s; "
+          f"clip {'on' if conf['clip'] else 'off'}, a window every {conf['interval_s']:g} s; "
           f"her interval/trigger scene samples off", flush=True)
     return w
