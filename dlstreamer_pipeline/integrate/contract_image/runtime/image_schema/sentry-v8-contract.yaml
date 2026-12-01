@@ -16,6 +16,14 @@ compatibility:
   newEventTypes: none
   changedEventFields: none
   desiredStateContractMarker: sentry-v8
+  sceneWindowExtension:  # DRAFT 2026-12-01, needs management acceptance (see sceneWindows)
+    status: draft_pending_management_acceptance
+    additiveOnly: true
+    producedOnlyWhenDesiredStateAsks: true
+    unchangedForDeploymentsWithoutSceneWindows: all_payloads_identical_to_8.0
+    newEnumValues: [scene_sample.trigger=window, embedding.profile_id=videomae-small-ssv2-v1, embedding.kind=action, embedding.normalization=softmax, evidence.evidence_type=clip, evidence.content_type=video/mp4]
+    newOptionalFields: [binding.scene_windows, scene_sample.window, evidence.clip_started_at, evidence.clip_ended_at]
+    managementIngestMustAcceptBeforeEnabling: true
 hardwareProfile: intel-core-ultra-285h
 architectures: [amd64]
 imageRegistration:
@@ -36,6 +44,7 @@ schemas:
   deliveryAgentStatus: delivery-agent-status.schema.json
   deliveryAgentError: delivery-agent-error.schema.json
   deliveryAgentExample: delivery-agent-package.example.json
+  sceneWindowExample: scene-window.example.json
 
 boundary:
   edge: [camera_observation, camera_local_presence, zone_and_line_facts, selected_evidence, embeddings, health, delivery_agent_handoff]
@@ -43,6 +52,7 @@ boundary:
   namedRecognition: qualifying_face_only
   bodyAndGait: candidate_association_only
   actionMatchingAndPolicyClips: deferred
+  sceneWindowActionScoresAndClips: edge_measures_and_sends_all_scores_and_the_clip_management_matches_and_decides
   managementToEdgeRecheck: deferred
   productionPolicyAuthority: this_contract_outputSemantics_and_sentry_v6_behavior_declared_unchanged_below
 
@@ -56,7 +66,7 @@ desiredState:
   geometry: reusable_camera_local_polygons_and_lines
   binding: one_use_case_id_per_app_instance_with_full_frame_or_geometry_scope
   outputProfiles: profile_ids_enable_attempts_not_guaranteed_results
-  controls: [camera_fps, use_case_scope, object_types, scene_sample_interval_seconds, embedding_profile_ids]
+  controls: [camera_fps, use_case_scope, object_types, scene_sample_interval_seconds, embedding_profile_ids, scene_windows]
   excludes: [tracker_age, detection_confidence, reassociation_similarity, face_size_gate, crop_algorithm, model_queue_limit, alert_rule, named_person_id]
   identity:
     deployment_id: immutable_management_key_equal_in_desired_state_observations_token_and_acknowledgements
@@ -81,7 +91,7 @@ outputSemantics:
   plate_read: confirmed_text_with_source_frame_and_plate_bbox
   plate_outcome: unreadable_or_timed_out_without_inventing_text
   person_feature_sample: one_selected_face_body_or_gait_artifact_set_for_a_presence
-  scene_sample: selected_decoded_frame_and_matching_scene_vector
+  scene_sample: selected_decoded_frame_and_matching_scene_vector_or_with_trigger_window_one_scene_window
   fire_smoke_suspected: suspected_hazard_not_confirmed_incident
   fire_smoke_cleared: observed_clear_of_prior_suspected_episode
   camera_health: transition_or_freshness_heartbeat
@@ -113,7 +123,7 @@ evidenceByOutput:
   line_cross: crossing_context_frame
   plate_read: source_frame_with_plate_bbox_in_event_metadata
   plate_outcome: optional_source_frame_when_an_attempt_occurred
-  scene_sample: exact_selected_full_frame_or_region_crop_used_for_encoding
+  scene_sample: exact_selected_full_frame_or_region_crop_used_for_encoding_or_for_a_window_one_preview_frame_and_the_window_clip
   fire_smoke_suspected: context_frame
   person_feature_sample: wider_original_frame_face_crop_for_face_person_crop_for_body_or_representative_frame_for_gait
   zone_count: normally_none
@@ -125,12 +135,31 @@ embeddingProfiles:
   - {profile_id: transreid-ssl-v18.1, kind: body, dim: 384, weightRevision: provisional}
   - {profile_id: siglip2-base-v1, kind: semantic, dim: 768, modelId: google/siglip2-base-patch16-224, weightRevision: 75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2}
   - {profile_id: gaitbase-v18.1, kind: gait, dim: 4096, weightRevision: provisional}
+  - {profile_id: videomae-small-ssv2-v1, kind: action, dim: 174, normalization: softmax, modelId: MCG-NJU/videomae-small-finetuned-ssv2, weightRevision: openvino-fp16-9070d80b1e56, labels: something-something-v2-174-labels-json-sha256-a64ff220bc4bd12c7429c6131ba7907d30da6603617885d175f8d3f0dc655390, input: 16_frames_evenly_spread_over_the_window_shortest_side_224_center_crop_224_imagenet_mean_std}
 embeddingRules:
   - exact_profile_model_weights_preprocessing_dimension_and_normalization_required
   - enabled_profile_does_not_imply_a_usable_face_body_or_gait_sample
   - face_body_and_gait_samples_may_be_sent_independently_for_the_same_presence
   - absent_modality_is_omitted_not_sent_as_a_fake_or_zero_vector
   - semantic_on_scene_frame_has_null_presence_id_semantic_on_selected_subject_crop_has_subject_presence_id
+  - action_vector_is_all_label_scores_of_the_profile_in_label_index_order_never_a_filtered_or_top_k_list
+  - action_label_list_is_fixed_per_profile_id_a_retrained_or_relabelled_model_gets_a_new_profile_id
+
+sceneWindows:  # DRAFT extension 2026-12-01 (user decisions; edge measures and sends, management searches and decides)
+  enabledBy: scene_search_binding_scene_windows
+  scope: full_frame_only
+  window: consecutive_fixed_windows_of_window_seconds_by_stream_time_per_camera
+  sourceOfTruth: one_window_owns_its_frames_every_vector_score_and_clip_of_the_window_comes_from_those_frames
+  semantic: embeddings_per_window_siglip2_vectors_of_frames_spread_evenly_over_the_window_each_with_its_frame_time
+  action: when_action_profile_ids_lists_a_profile_all_its_scores_on_frames_of_the_same_window_sequence_started_ended_at_are_the_first_and_last_frame_used
+  clip: when_clip_true_the_original_compressed_video_covering_the_whole_window_without_re_encoding_may_start_at_the_previous_keyframe_clip_started_ended_at_are_its_real_times
+  embeddingEvidence: window_vectors_reference_the_window_clip_when_sent_else_the_preview_frame
+  previewFrame: one_frame_jpeg_from_inside_the_window
+  skippedWindow: reported_with_status_skipped_pressure_and_no_evidence_or_embeddings
+  missingAnalysis: never_means_no_activity
+  edgeDecides: nothing_about_which_actions_matter
+  managementOwns: [object_and_action_matching, word_lists, joining_adjacent_windows, alerts, clip_retention]
+  deviceRule: no_model_runs_on_the_cpu
 
 management:
   baseUrl: {env: SENTINEL_INGEST_BASE_URL, default: "https://sentinel-ingest-tls.sentinel.svc.cluster.local"}
@@ -461,6 +490,7 @@ delivery:
       contiguousAdvance: while_next_sequence_has_receipt_or_tombstone
   promisedEvidence: delivery_agent_persists_the_complete_package_before_any_parent_is_submitted_and_records_an_explicit_skip_if_evicted
   pressure: skip_new_optional_scene_jobs_before_event_creation_and_report_sampling_gap
+  scenePressure: scene_windows_are_optional_skipped_first_each_skipped_window_is_reported
 
 retention:
   edgeOutbox:
@@ -530,10 +560,14 @@ relationalValidation:
   - semantic_scene_embedding_references_scene_sample_and_scene_media_subject_semantic_embedding_references_object_present_and_subject_crop
   - face_embedding_references_wider_face_crop_while_aligned_112_chip_remains_internal
   - referenced_evidence_is_acknowledged_before_embedding_delivery
+  - scene_window_vectors_scores_preview_and_clip_belong_to_the_same_window_and_their_times_are_inside_it
+  - scene_window_clip_covers_the_whole_window
 
 openBeforeRelease:
   - exact_model_weight_hashes_and_preprocessing_ids_for_face_body_gait
   - scene_rate_and_evidence_bandwidth_on_target_camera_count
+  - management_acceptance_of_the_scene_window_extension_and_clip_bandwidth_storage
+  - scene_window_rate_sustainable_on_target_camera_count_measured
   - management_acceptance_of_v8_desired_state_with_v7_wire_payloads_and_ingest_protocol
   - delivery_agent_single_writer_crash_recovery_for_new_V8_deployments
   - live_and_recorded_validation_of_gates_under_separate_production_policy

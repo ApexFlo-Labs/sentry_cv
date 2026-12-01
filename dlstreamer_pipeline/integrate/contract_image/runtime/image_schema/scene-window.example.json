@@ -1,0 +1,74 @@
+{
+  "binding": {
+    "use_case_id": "scene-1", "app": "scene_search", "scope": "full_frame", "geometry_ids": [], "object_types": [],
+    "embedding_profile_ids": ["siglip2-base-v1"],
+    "scene_windows": {"window_seconds": 4, "embeddings_per_window": 4, "action_profile_ids": ["videomae-small-ssv2-v1"], "clip": true}
+  },
+  "analysed": {
+    "observation": {
+      "schema_version": "7.0", "observation_id": "a1a1a1a1-0000-4000-8000-000000000001",
+      "deployment_id": "north-yard", "camera_id": "entrance-camera", "config_revision": 18,
+      "stream_session_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "use_case_id": "scene-1",
+      "event_type": "scene_sample", "observed_at": "2026-12-01T10:00:08Z", "source_frame_id": "entrance-camera:80",
+      "trigger": "window", "scope": "full_frame", "zone_id": null,
+      "window": {"window_id": "b2b2b2b2-0000-4000-8000-000000000002", "started_at": "2026-12-01T10:00:04Z",
+                 "ended_at": "2026-12-01T10:00:08Z", "status": "analysed", "frame_count": 20},
+      "evidence_ids": ["c3c3c3c3-0000-4000-8000-000000000003", "c3c3c3c3-0000-4000-8000-000000000004"],
+      "embedding_ids": ["d4d4d4d4-0000-4000-8000-000000000001", "d4d4d4d4-0000-4000-8000-000000000002",
+                        "d4d4d4d4-0000-4000-8000-000000000003", "d4d4d4d4-0000-4000-8000-000000000004",
+                        "d4d4d4d4-0000-4000-8000-000000000005"]
+    },
+    "evidence": [
+      {"schema_version": "7.0", "evidence_id": "c3c3c3c3-0000-4000-8000-000000000003",
+       "observation_id": "a1a1a1a1-0000-4000-8000-000000000001", "evidence_type": "frame",
+       "captured_at": "2026-12-01T10:00:06Z", "source_frame_id": "entrance-camera:60", "source_bbox_normalized": null,
+       "content_type": "image/jpeg", "width": 1920, "height": 1080, "size_bytes": 180000,
+       "sha256": "sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+      {"schema_version": "7.0", "evidence_id": "c3c3c3c3-0000-4000-8000-000000000004",
+       "observation_id": "a1a1a1a1-0000-4000-8000-000000000001", "evidence_type": "clip",
+       "captured_at": "2026-12-01T10:00:03.200Z", "source_frame_id": "entrance-camera:32", "source_bbox_normalized": null,
+       "content_type": "video/mp4", "width": 1920, "height": 1080, "size_bytes": 2400000,
+       "sha256": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+       "clip_started_at": "2026-12-01T10:00:03.200Z", "clip_ended_at": "2026-12-01T10:00:08Z"}
+    ],
+    "embeddings_note": "vector values are filled in by validate_contract.py (768 L2-normalized values per SigLIP2 vector, 174 softmax scores summing to 1 for the action profile)",
+    "embeddings": [
+      {"schema_version": "7.0", "embedding_id": "d4d4d4d4-0000-4000-8000-000000000001", "observation_id": "a1a1a1a1-0000-4000-8000-000000000001",
+       "use_case_id": "scene-1", "evidence_id": "c3c3c3c3-0000-4000-8000-000000000004", "profile_id": "siglip2-base-v1", "kind": "semantic",
+       "captured_at": "2026-12-01T10:00:04Z", "source_frame_id": "entrance-camera:40", "presence_id": null,
+       "model_id": "google/siglip2-base-patch16-224", "model_version": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
+       "preprocessing_id": "scene-window-224h-squash224-v1", "normalization": "l2"},
+      {"schema_version": "7.0", "embedding_id": "d4d4d4d4-0000-4000-8000-000000000002", "observation_id": "a1a1a1a1-0000-4000-8000-000000000001",
+       "use_case_id": "scene-1", "evidence_id": "c3c3c3c3-0000-4000-8000-000000000004", "profile_id": "siglip2-base-v1", "kind": "semantic",
+       "captured_at": "2026-12-01T10:00:05.200Z", "source_frame_id": "entrance-camera:52", "presence_id": null,
+       "model_id": "google/siglip2-base-patch16-224", "model_version": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
+       "preprocessing_id": "scene-window-224h-squash224-v1", "normalization": "l2"},
+      {"schema_version": "7.0", "embedding_id": "d4d4d4d4-0000-4000-8000-000000000003", "observation_id": "a1a1a1a1-0000-4000-8000-000000000001",
+       "use_case_id": "scene-1", "evidence_id": "c3c3c3c3-0000-4000-8000-000000000004", "profile_id": "siglip2-base-v1", "kind": "semantic",
+       "captured_at": "2026-12-01T10:00:06.600Z", "source_frame_id": "entrance-camera:66", "presence_id": null,
+       "model_id": "google/siglip2-base-patch16-224", "model_version": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
+       "preprocessing_id": "scene-window-224h-squash224-v1", "normalization": "l2"},
+      {"schema_version": "7.0", "embedding_id": "d4d4d4d4-0000-4000-8000-000000000004", "observation_id": "a1a1a1a1-0000-4000-8000-000000000001",
+       "use_case_id": "scene-1", "evidence_id": "c3c3c3c3-0000-4000-8000-000000000004", "profile_id": "siglip2-base-v1", "kind": "semantic",
+       "captured_at": "2026-12-01T10:00:07.800Z", "source_frame_id": "entrance-camera:78", "presence_id": null,
+       "model_id": "google/siglip2-base-patch16-224", "model_version": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
+       "preprocessing_id": "scene-window-224h-squash224-v1", "normalization": "l2"},
+      {"schema_version": "7.0", "embedding_id": "d4d4d4d4-0000-4000-8000-000000000005", "observation_id": "a1a1a1a1-0000-4000-8000-000000000001",
+       "use_case_id": "scene-1", "evidence_id": "c3c3c3c3-0000-4000-8000-000000000004", "profile_id": "videomae-small-ssv2-v1", "kind": "action",
+       "captured_at": "2026-12-01T10:00:06Z", "source_frame_id": "entrance-camera:60", "presence_id": null,
+       "model_id": "MCG-NJU/videomae-small-finetuned-ssv2", "model_version": "openvino-fp16-9070d80b1e56",
+       "preprocessing_id": "scene-window-16f-224h-centercrop224-imagenet-v1", "normalization": "softmax",
+       "sequence_started_at": "2026-12-01T10:00:04Z", "sequence_ended_at": "2026-12-01T10:00:07.800Z"}
+    ]
+  },
+  "skipped": {
+    "schema_version": "7.0", "observation_id": "a1a1a1a1-0000-4000-8000-000000000009",
+    "deployment_id": "north-yard", "camera_id": "entrance-camera", "config_revision": 18,
+    "stream_session_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "use_case_id": "scene-1",
+    "event_type": "scene_sample", "observed_at": "2026-12-01T10:00:12Z", "source_frame_id": "entrance-camera:120",
+    "trigger": "window", "scope": "full_frame", "zone_id": null,
+    "window": {"window_id": "b2b2b2b2-0000-4000-8000-000000000003", "started_at": "2026-12-01T10:00:08Z",
+               "ended_at": "2026-12-01T10:00:12Z", "status": "skipped_pressure", "frame_count": 20},
+    "evidence_ids": [], "embedding_ids": []
+  }
+}

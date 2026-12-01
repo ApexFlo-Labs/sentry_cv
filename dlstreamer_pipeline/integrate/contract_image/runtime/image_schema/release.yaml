@@ -28,6 +28,7 @@ changes:
   - explicit_CV_crash_before_ack_semantics
   - V7_importer_is_separate_control_plane_release_tooling
   - contract_requires_non_starvation_while_exact_handoff_priority_is_CV_policy
+  - DRAFT_scene_window_extension_2026_12_01_additive_pending_management_acceptance
   - edge_outbox_retention_uses_durable_acceptance_time_not_camera_observation_time
 verification:
   static_contract: passed

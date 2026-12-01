@@ -208,7 +208,96 @@ assert edge_retention["observedAtUse"] == (
     "event_timeline_and_control_plane_retention_only_never_edge_outbox_expiration"
 )
 
+# ---- scene-window extension (draft 2026-12-01): one window = its SigLIP2 vectors + ALL action scores + its clip ----
+from datetime import datetime
+
+from jsonschema import ValidationError
+
+
+def utc(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def rejected(schema, instance):
+    try:
+        Draft202012Validator(schema, format_checker=FORMATS).validate(instance)
+    except ValidationError:
+        return True
+    return False
+
+
+sw = read_json("scene-window.example.json")
+ext = contract["sceneWindows"]
+action_profile = next(p for p in contract["embeddingProfiles"] if p["profile_id"] == "videomae-small-ssv2-v1")
+assert action_profile["kind"] == "action" and action_profile["normalization"] == "softmax"
+dims = {p["profile_id"]: p["dim"] for p in contract["embeddingProfiles"]}
+ds_window = copy.deepcopy(desired)
+ds_window["cameras"][0]["bindings"].append(sw["binding"])
+check(schemas["desired-state.schema.json"], ds_window)
+no_interval = copy.deepcopy(sw["binding"])
+assert "sample_interval_seconds" not in no_interval  # windows replace interval sampling
+geometry_window = copy.deepcopy(ds_window)
+geometry_window["cameras"][0]["bindings"][-1].update(scope="geometry", geometry_ids=[desired["cameras"][0]["geometry"]["zones"][0]["id"]])
+assert rejected(schemas["desired-state.schema.json"], geometry_window)  # windows are full-frame only
+other_app = copy.deepcopy(desired)
+other_app["cameras"][0]["bindings"][0]["scene_windows"] = sw["binding"]["scene_windows"]
+assert rejected(schemas["desired-state.schema.json"], other_app)  # only scene_search asks for windows
+
+obs = sw["analysed"]["observation"]
+check(schemas["observation.schema.json"], obs)
+check(schemas["observation.schema.json"], sw["skipped"])
+start, end = utc(obs["window"]["started_at"]), utc(obs["window"]["ended_at"])
+assert start < end
+evidence_by_id = {e["evidence_id"]: e for e in sw["analysed"]["evidence"]}
+assert set(evidence_by_id) == set(obs["evidence_ids"])
+for e in sw["analysed"]["evidence"]:
+    check(schemas["evidence.schema.json"], e)
+    assert e["observation_id"] == obs["observation_id"]
+clips = [e for e in sw["analysed"]["evidence"] if e["evidence_type"] == "clip"]
+assert len(clips) == 1
+clip = clips[0]
+assert utc(clip["clip_started_at"]) <= start and utc(clip["clip_ended_at"]) >= end  # the clip covers the whole window
+frames = [e for e in sw["analysed"]["evidence"] if e["evidence_type"] == "frame"]
+assert all(start <= utc(e["captured_at"]) <= end for e in frames)
+embeddings = copy.deepcopy(sw["analysed"]["embeddings"])
+assert [e["embedding_id"] for e in embeddings] == obs["embedding_ids"]
+for e in embeddings:
+    n = dims[e["profile_id"]]
+    e["vector"] = [1.0 / n] * n if e["kind"] == "action" else [(1.0 / n) ** 0.5] * n
+    check(schemas["embedding.schema.json"], e)
+    assert e["observation_id"] == obs["observation_id"] and e["evidence_id"] in evidence_by_id
+    assert start <= utc(e["captured_at"]) <= end  # every vector comes from a frame inside the window
+    assert e["evidence_id"] == clip["evidence_id"]  # ... and that frame is inside the clip
+semantic = [e for e in embeddings if e["kind"] == "semantic"]
+action = [e for e in embeddings if e["kind"] == "action"]
+assert len(semantic) == sw["binding"]["scene_windows"]["embeddings_per_window"] and len(action) == 1
+a = action[0]
+assert start <= utc(a["sequence_started_at"]) < utc(a["sequence_ended_at"]) <= end
+assert abs(sum(a["vector"]) - 1) < 1e-6 and len(a["vector"]) == action_profile["dim"]  # ALL scores, never a filtered list
+# what must be refused
+bad = copy.deepcopy(a); bad["vector"] = bad["vector"][:5]
+assert rejected(schemas["embedding.schema.json"], bad)  # top-5 only: refused
+bad = copy.deepcopy(a); bad["normalization"] = "l2"
+assert rejected(schemas["embedding.schema.json"], bad)
+bad = copy.deepcopy(semantic[0]); bad["normalization"] = "softmax"
+assert rejected(schemas["embedding.schema.json"], bad)
+bad = copy.deepcopy(obs); del bad["window"]
+assert rejected(schemas["observation.schema.json"], bad)  # trigger window needs its window
+bad = copy.deepcopy(obs); bad["trigger"] = "interval"
+assert rejected(schemas["observation.schema.json"], bad)  # a window only with trigger window
+bad = copy.deepcopy(sw["skipped"]); bad["evidence_ids"] = [clip["evidence_id"]]
+assert rejected(schemas["observation.schema.json"], bad)  # a skipped window carries nothing
+bad = copy.deepcopy(obs); bad["embedding_ids"] = []
+assert rejected(schemas["observation.schema.json"], bad)  # an analysed window carries its vectors
+bad = copy.deepcopy(clip); bad["content_type"] = "image/jpeg"
+assert rejected(schemas["evidence.schema.json"], bad)
+bad = copy.deepcopy(frames[0]); bad["content_type"] = "video/mp4"
+assert rejected(schemas["evidence.schema.json"], bad)
+assert ext["skippedWindow"] == "reported_with_status_skipped_pressure_and_no_evidence_or_embeddings"
+assert contract["compatibility"]["sceneWindowExtension"]["producedOnlyWhenDesiredStateAsks"] is True
+
 print(
     f"PASS: {len(schemas)} schemas, {len(events)} V7 wire examples, V8 desired state, "
-    "digest/error/status contracts, bounded local handoff, and single-writer ownership"
+    "digest/error/status contracts, bounded local handoff, and single-writer ownership; "
+    "scene-window extension (analysed + skipped window, clip, 4 SigLIP2 vectors, all action scores, 11 refusals)"
 )
