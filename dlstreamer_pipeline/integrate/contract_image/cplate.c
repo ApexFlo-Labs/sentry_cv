@@ -12,7 +12,8 @@
 #define PL_MAX 32
 typedef struct { gint x, y, w, h; float conf; float ocr[15 * 37]; } PlateItem;
 typedef struct { long long pts; int n; PlateItem p[PL_MAX]; } PlateFrame;
-typedef struct { PlateFrame ring[FRING]; long w; int lock; gint W, H; ov_infer_request_t *preq, *oreq; PlateCtx *state; } PlInfCtx;
+typedef struct { PlateFrame ring[FRING]; long w; int lock; gint W, H; ov_infer_request_t *preq, *oreq; PlateCtx *state;
+                 volatile int *enabled; } PlInfCtx;  /* enabled: usecase_gates.py (anpr use case on/off, live; NULL = on) */
 static ov_compiled_model_t *pl_model, *ocr_model;
 static volatile long pl_vehicles, pl_plates, pl_ocr, pl_us;
 
@@ -75,6 +76,7 @@ static double pl_text(const float *p, char *text) {
 static int pl_infer_probe(void *pad, ProbeInfo *info, void *data) {
     PlInfCtx *c = data;
     void *buffer = info->data;
+    if (c->enabled && !*c->enabled) return PROBE_OK;  /* anpr off for this camera: no plate/OCR inference */
     if (c->W <= 0) {
         void *caps = gst_pad_get_current_caps(pad);
         if (!caps) return PROBE_OK;
@@ -245,4 +247,5 @@ void cplate_infer_attach(void *ctx, void *infer_pad, void *json_pad) {
     gst_pad_add_probe(infer_pad, PROBE_TYPE_BUFFER, pl_infer_probe, ctx, 0);
     gst_pad_add_probe(json_pad, PROBE_TYPE_BUFFER, pl_json_probe, ctx, 0);
 }
+void cplate_infer_set_enabled(void *ctx, volatile int *flag) { ((PlInfCtx *)ctx)->enabled = flag; }
 void cplate_infer_counts(long *out) { out[0] = pl_vehicles; out[1] = pl_plates; out[2] = pl_ocr; out[3] = pl_us; }
