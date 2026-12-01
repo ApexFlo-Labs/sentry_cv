@@ -713,6 +713,9 @@
         },
         "window": {
           "$ref": "#/$defs/sceneWindow"
+        },
+        "action": {
+          "$ref": "#/$defs/actionScores"
         }
       },
       "required": [
@@ -834,6 +837,30 @@
               "embedding_ids": {
                 "minItems": 1
               }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "window": {
+                "properties": {
+                  "status": {
+                    "const": "analysed"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              }
+            },
+            "required": [
+              "window"
+            ]
+          },
+          "else": {
+            "properties": {
+              "action": false
             }
           }
         }
@@ -1221,6 +1248,57 @@
         "frame_count": {
           "type": "integer",
           "minimum": 0
+        }
+      }
+    },
+    "actionScores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile_id",
+        "model_id",
+        "model_version",
+        "preprocessing_id",
+        "scores",
+        "frames_started_at",
+        "frames_ended_at",
+        "frame_count"
+      ],
+      "properties": {
+        "profile_id": {
+          "const": "videomae-small-ssv2-v1"
+        },
+        "model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preprocessing_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scores": {
+          "type": "array",
+          "minItems": 174,
+          "maxItems": 174,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "frames_started_at": {
+          "$ref": "#/$defs/utc"
+        },
+        "frames_ended_at": {
+          "$ref": "#/$defs/utc"
+        },
+        "frame_count": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     }

@@ -21,8 +21,9 @@ compatibility:
     additiveOnly: true
     producedOnlyWhenDesiredStateAsks: true
     unchangedForDeploymentsWithoutSceneWindows: all_payloads_identical_to_8.0
-    newEnumValues: [scene_sample.trigger=window, embedding.profile_id=videomae-small-ssv2-v1, embedding.kind=action, embedding.normalization=softmax, evidence.evidence_type=clip, evidence.content_type=video/mp4]
-    newOptionalFields: [binding.scene_windows, scene_sample.window, evidence.clip_started_at, evidence.clip_ended_at]
+    newEnumValues: [scene_sample.trigger=window, evidence.evidence_type=clip, evidence.content_type=video/mp4]
+    newOptionalFields: [binding.scene_windows, scene_sample.window, scene_sample.action, evidence.clip_started_at, evidence.clip_ended_at]
+    embeddingSchemaUnchanged: true  # action scores are not an embedding: the delivery agent requires L2-normalized embeddings
     managementIngestMustAcceptBeforeEnabling: true
 hardwareProfile: intel-core-ultra-285h
 architectures: [amd64]
@@ -135,15 +136,14 @@ embeddingProfiles:
   - {profile_id: transreid-ssl-v18.1, kind: body, dim: 384, weightRevision: provisional}
   - {profile_id: siglip2-base-v1, kind: semantic, dim: 768, modelId: google/siglip2-base-patch16-224, weightRevision: 75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2}
   - {profile_id: gaitbase-v18.1, kind: gait, dim: 4096, weightRevision: provisional}
-  - {profile_id: videomae-small-ssv2-v1, kind: action, dim: 174, normalization: softmax, modelId: MCG-NJU/videomae-small-finetuned-ssv2, weightRevision: openvino-fp16-9070d80b1e56, labels: something-something-v2-174-labels-json-sha256-a64ff220bc4bd12c7429c6131ba7907d30da6603617885d175f8d3f0dc655390, input: 16_frames_evenly_spread_over_the_window_shortest_side_224_center_crop_224_imagenet_mean_std}
+actionProfiles:  # scores travel in scene_sample.action, not as embeddings
+  - {profile_id: videomae-small-ssv2-v1, dim: 174, normalization: softmax, modelId: MCG-NJU/videomae-small-finetuned-ssv2, weightRevision: openvino-fp16-9070d80b1e56, labels: something-something-v2-174-labels-json-sha256-a64ff220bc4bd12c7429c6131ba7907d30da6603617885d175f8d3f0dc655390, input: 16_frames_evenly_spread_over_the_window_shortest_side_224_center_crop_224_imagenet_mean_std}
 embeddingRules:
   - exact_profile_model_weights_preprocessing_dimension_and_normalization_required
   - enabled_profile_does_not_imply_a_usable_face_body_or_gait_sample
   - face_body_and_gait_samples_may_be_sent_independently_for_the_same_presence
   - absent_modality_is_omitted_not_sent_as_a_fake_or_zero_vector
   - semantic_on_scene_frame_has_null_presence_id_semantic_on_selected_subject_crop_has_subject_presence_id
-  - action_vector_is_all_label_scores_of_the_profile_in_label_index_order_never_a_filtered_or_top_k_list
-  - action_label_list_is_fixed_per_profile_id_a_retrained_or_relabelled_model_gets_a_new_profile_id
 
 sceneWindows:  # DRAFT extension 2026-12-01 (user decisions; edge measures and sends, management searches and decides)
   enabledBy: scene_search_binding_scene_windows
@@ -151,7 +151,10 @@ sceneWindows:  # DRAFT extension 2026-12-01 (user decisions; edge measures and s
   window: consecutive_fixed_windows_of_window_seconds_by_stream_time_per_camera
   sourceOfTruth: one_window_owns_its_frames_every_vector_score_and_clip_of_the_window_comes_from_those_frames
   semantic: embeddings_per_window_siglip2_vectors_of_frames_spread_evenly_over_the_window_each_with_its_frame_time
-  action: when_action_profile_ids_lists_a_profile_all_its_scores_on_frames_of_the_same_window_sequence_started_ended_at_are_the_first_and_last_frame_used
+  action: when_action_profile_ids_lists_a_profile_scene_sample_action_carries_all_its_scores_on_frames_of_the_same_window_frames_started_ended_at_are_the_first_and_last_frame_used
+  actionScores: all_label_scores_of_the_profile_in_label_index_order_never_a_filtered_or_top_k_list
+  actionLabels: fixed_per_profile_id_a_retrained_or_relabelled_model_gets_a_new_profile_id
+  actionOnlyOnAnalysedWindow: true
   clip: when_clip_true_the_original_compressed_video_covering_the_whole_window_without_re_encoding_may_start_at_the_previous_keyframe_clip_started_ended_at_are_its_real_times
   embeddingEvidence: window_vectors_reference_the_window_clip_when_sent_else_the_preview_frame
   previewFrame: one_frame_jpeg_from_inside_the_window
@@ -561,7 +564,7 @@ relationalValidation:
   - semantic_scene_embedding_references_scene_sample_and_scene_media_subject_semantic_embedding_references_object_present_and_subject_crop
   - face_embedding_references_wider_face_crop_while_aligned_112_chip_remains_internal
   - referenced_evidence_is_acknowledged_before_embedding_delivery
-  - scene_window_vectors_scores_preview_and_clip_belong_to_the_same_window_and_their_times_are_inside_it
+  - scene_window_vectors_action_scores_preview_and_clip_belong_to_the_same_window_and_their_times_are_inside_it
   - scene_window_clip_covers_the_whole_window
 
 openBeforeRelease:

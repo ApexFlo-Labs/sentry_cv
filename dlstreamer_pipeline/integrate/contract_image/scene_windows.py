@@ -381,17 +381,14 @@ def _emit_window(v8, w, utc):
         # every child carries the window event's source_frame_id (agent association rule); its own frame is its captured_at
         embeddings = [v8._embedding(event, media[0], fid(mid_pts), vector, "siglip2-base-v1", "semantic", times[pts], None)
                       for pts, vector in w.siglip]
-        if w.action is not None:
+        if w.action is not None:  # in the event itself (contract: not an embedding; the agent wants L2-normalized ones)
             a_times = [times[p] for p in w.action_pts]
             model_id, version, prep = ACTION_MODEL
-            embeddings.append({
-                "schema_version": "7.0", "embedding_id": str(uuid.uuid4()), "observation_id": event["observation_id"],
-                "use_case_id": event["use_case_id"], "evidence_id": media[0]["evidence_id"],
-                "profile_id": "videomae-small-ssv2-v1", "kind": "action",
-                "vector": [float(v) for v in w.action],  # ALL label scores, label index order
-                "captured_at": utc(times[mid_pts]), "source_frame_id": fid(mid_pts), "presence_id": None,
-                "model_id": model_id, "model_version": version, "preprocessing_id": prep, "normalization": "softmax",
-                "sequence_started_at": utc(min(a_times)), "sequence_ended_at": utc(max(a_times))})
+            event["action"] = {"profile_id": "videomae-small-ssv2-v1", "model_id": model_id, "model_version": version,
+                               "preprocessing_id": prep,
+                               "scores": [min(1.0, max(0.0, float(v))) for v in w.action],  # ALL label scores, label order
+                               "frames_started_at": utc(min(a_times)), "frames_ended_at": utc(max(a_times)),
+                               "frame_count": len(w.action_pts)}
         if not embeddings:
             continue  # contract: an analysed window carries its vectors
         event["evidence_ids"] = [media[0]["evidence_id"]]

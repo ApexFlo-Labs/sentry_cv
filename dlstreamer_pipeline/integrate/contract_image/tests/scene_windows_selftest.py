@@ -97,8 +97,12 @@ if len(sys.argv) > 3:
         errors = sorted(schema[name].iter_errors(item), key=str)
         assert not errors, f"{name}: {errors[0].message}"
     assert ev["trigger"] == "window" and ev["window"]["status"] == "analysed" and ev["window"]["frame_count"] == 20
-    assert len([e for e in embs if e["kind"] == "semantic"]) == 4 and len([e for e in embs if e["kind"] == "action"]) == 1
+    assert len(embs) == 4 and all(e["kind"] == "semantic" for e in embs)
+    assert len(ev["action"]["scores"]) == 174 and abs(sum(ev["action"]["scores"]) - 1) < 1e-4
     assert ev2["window"]["status"] == "skipped_pressure" and not media2 and not embs2 and ev2["evidence_ids"] == []
+    assert "action" not in ev2
+    for e in embs:  # the delivery agent's rule: embeddings are L2-normalized
+        assert abs(sum(v * v for v in e["vector"]) - 1) < 0.02
     t0, t1 = ev["window"]["started_at"], ev["window"]["ended_at"]
     assert all(t0 <= e["captured_at"] <= t1 for e in embs), "every vector from a frame inside the window"
     for child in [m[0] for m in media] + embs:  # the delivery agent's association rule

@@ -228,8 +228,9 @@ def rejected(schema, instance):
 
 sw = read_json("scene-window.example.json")
 ext = contract["sceneWindows"]
-action_profile = next(p for p in contract["embeddingProfiles"] if p["profile_id"] == "videomae-small-ssv2-v1")
-assert action_profile["kind"] == "action" and action_profile["normalization"] == "softmax"
+action_profile = next(p for p in contract["actionProfiles"] if p["profile_id"] == "videomae-small-ssv2-v1")
+assert action_profile["normalization"] == "softmax"
+assert all(p["profile_id"] != "videomae-small-ssv2-v1" for p in contract["embeddingProfiles"])  # not an embedding
 dims = {p["profile_id"]: p["dim"] for p in contract["embeddingProfiles"]}
 ds_window = copy.deepcopy(desired)
 ds_window["cameras"][0]["bindings"].append(sw["binding"])
@@ -243,7 +244,8 @@ other_app = copy.deepcopy(desired)
 other_app["cameras"][0]["bindings"][0]["scene_windows"] = sw["binding"]["scene_windows"]
 assert rejected(schemas["desired-state.schema.json"], other_app)  # only scene_search asks for windows
 
-obs = sw["analysed"]["observation"]
+obs = copy.deepcopy(sw["analysed"]["observation"])
+obs["action"]["scores"] = [1.0 / action_profile["dim"]] * action_profile["dim"]  # ALL scores (softmax), label order
 check(schemas["observation.schema.json"], obs)
 check(schemas["observation.schema.json"], sw["skipped"])
 start, end = utc(obs["window"]["started_at"]), utc(obs["window"]["ended_at"])
@@ -263,23 +265,25 @@ embeddings = copy.deepcopy(sw["analysed"]["embeddings"])
 assert [e["embedding_id"] for e in embeddings] == obs["embedding_ids"]
 for e in embeddings:
     n = dims[e["profile_id"]]
-    e["vector"] = [1.0 / n] * n if e["kind"] == "action" else [(1.0 / n) ** 0.5] * n
+    e["vector"] = [(1.0 / n) ** 0.5] * n
     check(schemas["embedding.schema.json"], e)
+    assert abs(sum(v * v for v in e["vector"]) - 1) < 1e-6  # the delivery agent accepts L2-normalized embeddings only
     assert e["observation_id"] == obs["observation_id"] and e["evidence_id"] in evidence_by_id
     assert start <= utc(e["captured_at"]) <= end  # every vector comes from a frame inside the window
     assert e["evidence_id"] == clip["evidence_id"]  # ... and that frame is inside the clip
     assert e["source_frame_id"] == obs["source_frame_id"]  # children share the event's frame id (agent rule)
 semantic = [e for e in embeddings if e["kind"] == "semantic"]
-action = [e for e in embeddings if e["kind"] == "action"]
-assert len(semantic) == sw["binding"]["scene_windows"]["embeddings_per_window"] and len(action) == 1
-a = action[0]
-assert start <= utc(a["sequence_started_at"]) < utc(a["sequence_ended_at"]) <= end
-assert abs(sum(a["vector"]) - 1) < 1e-6 and len(a["vector"]) == action_profile["dim"]  # ALL scores, never a filtered list
+assert len(semantic) == len(embeddings) == sw["binding"]["scene_windows"]["embeddings_per_window"]
+a = obs["action"]
+assert start <= utc(a["frames_started_at"]) < utc(a["frames_ended_at"]) <= end  # the action frames are the window's
+assert abs(sum(a["scores"]) - 1) < 1e-6 and len(a["scores"]) == action_profile["dim"]  # ALL scores, never a filtered list
 # what must be refused
-bad = copy.deepcopy(a); bad["vector"] = bad["vector"][:5]
-assert rejected(schemas["embedding.schema.json"], bad)  # top-5 only: refused
-bad = copy.deepcopy(a); bad["normalization"] = "l2"
-assert rejected(schemas["embedding.schema.json"], bad)
+bad = copy.deepcopy(obs); bad["action"]["scores"] = bad["action"]["scores"][:5]
+assert rejected(schemas["observation.schema.json"], bad)  # top-5 only: refused
+bad = copy.deepcopy(sw["skipped"]); bad["action"] = obs["action"]
+assert rejected(schemas["observation.schema.json"], bad)  # no action scores on a skipped window
+bad = copy.deepcopy(semantic[0]); bad["profile_id"] = "videomae-small-ssv2-v1"
+assert rejected(schemas["embedding.schema.json"], bad)  # action scores are not an embedding profile
 bad = copy.deepcopy(semantic[0]); bad["normalization"] = "softmax"
 assert rejected(schemas["embedding.schema.json"], bad)
 bad = copy.deepcopy(obs); del bad["window"]
@@ -300,5 +304,5 @@ assert contract["compatibility"]["sceneWindowExtension"]["producedOnlyWhenDesire
 print(
     f"PASS: {len(schemas)} schemas, {len(events)} V7 wire examples, V8 desired state, "
     "digest/error/status contracts, bounded local handoff, and single-writer ownership; "
-    "scene-window extension (analysed + skipped window, clip, 4 SigLIP2 vectors, all action scores, 11 refusals)"
+    "scene-window extension (analysed + skipped window, clip, 4 SigLIP2 vectors, all 174 action scores in the event, 12 refusals)"
 )
