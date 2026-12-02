@@ -33,6 +33,7 @@ class FaultHandler(socketserver.StreamRequestHandler):
     mode_file: Path
     attempts: Path
     save_faces = None
+    save_clips = None
     observations = None
 
     def handle(self):
@@ -105,6 +106,10 @@ class FaultHandler(socketserver.StreamRequestHandler):
                     stem = self.save_faces / emb["embedding_id"]
                     stem.with_suffix(".jpg").write_bytes(parts[ev["part_name"]])
                     stem.with_suffix(".json").write_text(json.dumps({"embedding": emb, "evidence": ev["metadata"]}))
+        if self.save_clips and status in (200, 201):
+            for ev in manifest.get("evidence") or []:
+                if ev["metadata"].get("evidence_type") == "clip":
+                    (self.save_clips / (manifest["observation"]["observation_id"] + ".mp4")).write_bytes(parts[ev["part_name"]])
         self._send(status, payload)
 
     def _log(self, record):
@@ -132,10 +137,14 @@ def main():
     p.add_argument("--attempts", type=Path, required=True)
     p.add_argument("--save-faces", type=Path)
     p.add_argument("--observations", type=Path)
+    p.add_argument("--save-clips", type=Path)  # scene-window clips for viewing in tests: <observation_id>.mp4
     a = p.parse_args()
     if a.save_faces:
         a.save_faces.mkdir(parents=True, exist_ok=True)
     FaultHandler.save_faces = a.save_faces
+    if a.save_clips:
+        a.save_clips.mkdir(parents=True, exist_ok=True)
+    FaultHandler.save_clips = a.save_clips
     FaultHandler.observations = a.observations
     a.socket.unlink(missing_ok=True)
     FaultHandler.store = Store(a.schemas, a.log, a.status, None, 0, 0)

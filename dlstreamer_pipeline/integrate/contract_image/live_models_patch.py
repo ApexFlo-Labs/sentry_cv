@@ -47,7 +47,7 @@ patch(root / "event_worker_shm.py", [
      "                            face_pipeline = FaceSamplePipeline(name, deployment_id, face_extractor, config, enable_legacy_delivery=False)\n"
      "                        elif \"adaface-ir101-v18.1\" not in _p:\n"
      "                            face_pipeline = None\n"
-     "                        scene_worker = scene_windows.reconfigure(scene_worker, name, paths, v8.bindings)\n"
+     "                        scene_worker = scene_windows.reconfigure(scene_worker, name, paths, v8.bindings, v8.zones)\n"
      "                        if scene_worker is not None:  # windows replace her scene samples\n"
      "                            v8.scene = None\n"
      "                        id_models = (v8.body, v8.gait, v8.scene)\n"

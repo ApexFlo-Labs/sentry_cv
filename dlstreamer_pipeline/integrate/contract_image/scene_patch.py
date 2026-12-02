@@ -121,7 +121,7 @@ patch(root / "event_worker_shm.py", [
     ("    secondary_policy = os.getenv(\"POLICY_SECONDARY_RATE\") == \"1\"\n    id_models = (v8.body, v8.gait, v8.scene)\n",
      "    secondary_policy = os.getenv(\"POLICY_SECONDARY_RATE\") == \"1\"\n"
      "    import scene_windows  # scene_patch.py\n"
-     "    scene_worker = scene_windows.start_worker(name, paths, v8.bindings)  # None: no scene_search use case\n"
+     "    scene_worker = scene_windows.start_worker(name, paths, v8.bindings, v8.zones)  # None: no scene_search use case\n"
      "    if scene_worker is not None:  # the scene windows replace her interval/trigger scene samples\n"
      "        v8.scene = None\n"
      "    from pipeline.v8_events import utc as _scene_utc\n"

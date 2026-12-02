@@ -27,7 +27,7 @@ def needs(bindings):
     return {"fire": "fire_smoke" in apps,
             "plates": "anpr" in apps,
             "faces": face,
-            "scene": any(b.get("app") == "scene_search" and b.get("scope") == "full_frame" for b in bindings or [])}
+            "scene": any(b.get("app") == "scene_search" for b in bindings or [])}
 
 
 def _bindings(cam):

@@ -788,12 +788,7 @@
           "then": {
             "required": [
               "window"
-            ],
-            "properties": {
-              "scope": {
-                "const": "full_frame"
-              }
-            }
+            ]
           },
           "else": {
             "properties": {

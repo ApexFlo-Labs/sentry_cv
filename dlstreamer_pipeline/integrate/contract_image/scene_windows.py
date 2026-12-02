@@ -36,8 +36,8 @@ ACTION_FRAMES = 16
 CLIP = ENABLED                                         # every window sends its clip (user decision 2026-12-01: no switch)
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32) * 255  # VideoMAE preprocessor_config.json (ImageNet)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32) * 255
-HEIGHT = 224
-MAX_W = 528                                            # up to 21:9 at height 224
+HEIGHT = int(os.getenv("SCENE_HEIGHT") or 224)        # window frame height; 448 gives zone crops (scope geometry) detail
+MAX_W = HEIGHT * 528 // 224                            # up to 21:9
 SLOTS = int(os.getenv("SCENE_SLOTS") or 16)            # ring slack for the reader thread (~3 s at 5 fps)
 SLOT_BYTES = MAX_W * HEIGHT * 4
 HDR = 1024
@@ -74,8 +74,8 @@ def _clip_tail():
 
 # ---------------- engine side (integrate9.py, patched by scene_patch.py) ----------------
 def has_scene_search(bindings):
-    """Windows run only for a camera whose desired state has a full-frame scene_search use case (contract sceneWindows)."""
-    return any(b.get("app") == "scene_search" and b.get("scope") == "full_frame" for b in bindings or [])
+    """Windows run for a camera whose desired state has a scene_search use case, full frame or zones (contract sceneWindows)."""
+    return any(b.get("app") == "scene_search" for b in bindings or [])
 
 
 def wants(cam):
@@ -326,7 +326,7 @@ class Ring:
 class SceneWindow:
     """One analysed time window: the source of truth for its embeddings, action scores and clip."""
     __slots__ = ("window_id", "camera", "start_pts", "end_pts", "start_real", "end_real", "frames", "siglip", "ms",
-                 "action", "action_pts", "status", "clip")
+                 "action", "action_pts", "status", "clip", "zones")
 
     def __init__(self, camera, frames, start_pts, end_pts):
         self.window_id = str(uuid.uuid4())
@@ -340,6 +340,7 @@ class SceneWindow:
         self.ms = {}
         self.status = "analysed"                 # or "skipped_pressure" (contract: reported, never silently dropped)
         self.clip = None                         # (mp4 bytes, start_pts, end_pts, width, height) from the engine
+        self.zones = {}                          # zone id -> {"box", "siglip", "action", "action_pts"} (scope geometry)
 
 
 def pick(n, k):
@@ -351,13 +352,45 @@ def pick(n, k):
     return sorted({round(i * (n - 1) / (k - 1)) for i in range(k)})
 
 
-def settings(bindings):
+def zone_box(poly):
+    """Zone polygon (normalized points) -> its bounding box (x1, y1, x2, y2), normalized."""
+    xs, ys = [float(p[0]) for p in poly], [float(p[1]) for p in poly]
+    return max(0.0, min(xs)), max(0.0, min(ys)), min(1.0, max(xs)), min(1.0, max(ys))
+
+
+def scopes(bindings, zones):
+    """What one window is analysed on: None = the full frame, else a zone id -> its box. Each scope once, however many
+    scene_search bindings share it (her V8 rule: one binding per zone or full frame, vectors shared)."""
+    out = {}
+    for b in bindings or []:
+        if b.get("app") != "scene_search":
+            continue
+        if b.get("scope") == "geometry":
+            for z in b.get("geometry_ids") or []:
+                poly = ((zones or {}).get(z) or {}).get("poly")
+                if poly:
+                    out[z] = zone_box(poly)
+        else:
+            out[None] = None
+    return out
+
+
+def crop(frame, box):
+    if box is None:
+        return frame
+    h, w = frame.shape[:2]
+    x1, y1, x2, y2 = int(box[0] * w), int(box[1] * h), int(round(box[2] * w)), int(round(box[3] * h))
+    return frame[y1:max(y2, y1 + 2), x1:max(x2, x1 + 2)]
+
+
+def settings(bindings, zones=None):
     """User decision 2026-12-01: the desired state only gives scene_search's (optional) sample_interval_seconds = how
     often a window starts; absent or shorter than a window -> back-to-back windows. Everything else is the CV's
     (image settings): window length, SigLIP2 vectors per window, action scores, clip."""
-    b = next((b for b in bindings or [] if b.get("app") == "scene_search" and b.get("scope") == "full_frame"), None) or {}
-    interval = b.get("sample_interval_seconds")
-    return {"window_s": WINDOW_S, "siglip_n": SIGLIP_N, "action": ACTION, "clip": CLIP,
+    given = [float(b["sample_interval_seconds"]) for b in bindings or []
+             if b.get("app") == "scene_search" and b.get("sample_interval_seconds")]
+    interval = min(given) if given else None  # several scene_search bindings: the most frequent one sets the pace
+    return {"window_s": WINDOW_S, "siglip_n": SIGLIP_N, "action": ACTION, "clip": CLIP, "scopes": scopes(bindings, zones),
             "interval_s": max(WINDOW_S, float(interval)) if interval else WINDOW_S,
             "from": f"interval {interval:g} s from desired state" if interval else "no interval: back-to-back"}
 
@@ -463,23 +496,31 @@ class Windows(threading.Thread):
                 return
             t0 = time.perf_counter()
             try:
-                if self.siglip is not None:
-                    for i in pick(len(window.frames), self.conf["siglip_n"]):
-                        pts, _, frame = window.frames[i]
+                for zone, box in (self.conf.get("scopes") or {None: None}).items():
+                    r = {"box": box, "siglip": [], "action": None, "action_pts": []}
+                    frames = [(pts, tr, crop(f, box)) for pts, tr, f in window.frames]  # views: the zone's box only
+                    if self.siglip is not None:
+                        for i in pick(len(frames), self.conf["siglip_n"]):
+                            pts, _, frame = frames[i]
+                            t = time.perf_counter()
+                            r["siglip"].append((pts, self.siglip.embed(np.ascontiguousarray(frame))))
+                            self.stats["ms_siglip"] += (time.perf_counter() - t) * 1000
+                            self.stats["siglip"] += 1
+                    if self.action is not None and len(frames) >= 2:
                         t = time.perf_counter()
-                        window.siglip.append((pts, self.siglip.embed(frame)))
-                        self.stats["ms_siglip"] += (time.perf_counter() - t) * 1000
-                        self.stats["siglip"] += 1
-                if self.action is not None and len(window.frames) >= 2:
-                    t = time.perf_counter()
-                    crops, window.action_pts = action_crops(window.frames)
-                    logits = np.asarray(self.action([crops])["out"], dtype=np.float32).reshape(-1)
-                    p = np.exp(logits - logits.max())
-                    window.action = p / p.sum()  # ALL scores are kept (user: the edge decides nothing)
-                    self.stats["ms_action"] += (time.perf_counter() - t) * 1000
-                    self.stats["action"] += 1
-                    top = int(window.action.argmax())
-                    self.last_top = f"{self.labels[top] if top < len(self.labels) else top} {window.action[top]:.2f}"
+                        crops, r["action_pts"] = action_crops(frames)
+                        logits = np.asarray(self.action([crops])["out"], dtype=np.float32).reshape(-1)
+                        p = np.exp(logits - logits.max())
+                        r["action"] = p / p.sum()  # ALL scores are kept (user: the edge decides nothing)
+                        self.stats["ms_action"] += (time.perf_counter() - t) * 1000
+                        self.stats["action"] += 1
+                        top = int(r["action"].argmax())
+                        self.last_top = (f"{zone or 'frame'}: {self.labels[top] if top < len(self.labels) else top} "
+                                         f"{r['action'][top]:.2f}")
+                    if zone is None:
+                        window.siglip, window.action, window.action_pts = r["siglip"], r["action"], r["action_pts"]
+                    else:
+                        window.zones[zone] = r
                 if self.conf["clip"]:
                     t = time.perf_counter()
                     window.clip = self._request_clip(window)
@@ -523,7 +564,8 @@ class Windows(threading.Thread):
 
 # ---------------- package output (S5): one scene_sample per window, as contract sceneWindows (draft 2026-12-01) ----
 ACTION_MODEL = ("MCG-NJU/videomae-small-finetuned-ssv2", "openvino-fp16-9070d80b1e56",
-                "scene-window-16f-224h-centercrop224-imagenet-v1")
+                f"scene-window-16f-{HEIGHT}h-short224-centercrop224-imagenet-v1")
+ACTION_ZONE_PREP = f"scene-window-16f-{HEIGHT}h-zonebox-short224-centercrop224-imagenet-v1"
 
 
 def emit(worker, v8, utc):
@@ -546,7 +588,7 @@ def emit(worker, v8, utc):
 
 
 def _emit_window(v8, w, utc):
-    bindings = [b for b in v8.bindings if b["app"] == "scene_search" and b["scope"] == "full_frame"]
+    bindings = [b for b in v8.bindings if b["app"] == "scene_search"]
     if not bindings:
         return 0
     frame_s = 1.0 / FPS
@@ -557,11 +599,21 @@ def _emit_window(v8, w, utc):
     fid = lambda pts: f"{v8.camera_id}:scene:{pts // 1000000}"  # noqa: E731  stream time in ms
     mid_pts, _, mid_frame = w.frames[len(w.frames) // 2]
     sent = 0
-    for b in bindings:
+    targets = [(b, z) for b in bindings for z in (b.get("geometry_ids") or [] if b["scope"] == "geometry" else [None])]
+    for b, zone in targets:
+        if zone is None:
+            siglip, action, action_pts, box = w.siglip, w.action, w.action_pts, None
+        elif zone in w.zones:
+            r = w.zones[zone]
+            siglip, action, action_pts, box = r["siglip"], r["action"], r["action_pts"], r["box"]
+        elif w.status == "analysed":
+            continue  # zone added after this window was analysed: from the next window on
+        else:
+            siglip, action, action_pts, box = [], None, [], None
         window = {"window_id": w.window_id, "started_at": utc(t_start), "ended_at": utc(t_end), "status": w.status,
                   "frame_count": int(round((w.end_pts - w.start_pts) / 1e9 * FPS)) if w.status != "analysed" else len(w.frames)}
-        event = v8._event("scene_sample", t_end, fid(mid_pts), b["use_case_id"], trigger="window", scope="full_frame",
-                          zone_id=None, window=window, evidence_ids=[], embedding_ids=[])
+        event = v8._event("scene_sample", t_end, fid(mid_pts), b["use_case_id"], trigger="window", scope=b["scope"],
+                          zone_id=zone, window=window, evidence_ids=[], embedding_ids=[])
         if w.status != "analysed":
             v8._persist(event)
             sent += 1
@@ -578,20 +630,25 @@ def _emit_window(v8, w, utc):
                          "sha256": "sha256:" + hashlib.sha256(body).hexdigest(),
                          "clip_started_at": utc(real(cs)), "clip_ended_at": utc(real(ce))}  # real times, never stretched
             evidence = [(clip_meta, body)]
-        else:
+        elif box is None:
             evidence = [v8._evidence(event, fid(mid_pts), mid_frame, "frame", None, mid_frame.shape, times[mid_pts])]
+        else:  # zone, no clip: the zone's crop of the middle frame (as her V8 zone samples)
+            hh, ww = mid_frame.shape[:2]
+            bounds = (int(box[0] * ww), int(box[1] * hh), int(round(box[2] * ww)), int(round(box[3] * hh)))
+            evidence = [v8._evidence(event, fid(mid_pts), np.ascontiguousarray(crop(mid_frame, box)), "scene_region_crop",
+                                     bounds, mid_frame.shape, times[mid_pts])]
         # every child carries the window event's source_frame_id (agent association rule); its own frame is its captured_at;
         # the vectors point into the clip (their frames are in it), or to the fallback frame
         embeddings = [v8._embedding(event, evidence[0][0], fid(mid_pts), vector, "siglip2-base-v1", "semantic", times[pts], None)
-                      for pts, vector in w.siglip]
-        if w.action is not None:  # in the event itself (contract: not an embedding; the agent wants L2-normalized ones)
-            a_times = [times[p] for p in w.action_pts]
+                      for pts, vector in siglip]
+        if action is not None:  # in the event itself (contract: not an embedding; the agent wants L2-normalized ones)
+            a_times = [times[p] for p in action_pts]
             model_id, version, prep = ACTION_MODEL
             event["action"] = {"profile_id": "videomae-small-ssv2-v1", "model_id": model_id, "model_version": version,
-                               "preprocessing_id": prep,
-                               "scores": [min(1.0, max(0.0, float(v))) for v in w.action],  # ALL label scores, label order
+                               "preprocessing_id": prep if box is None else ACTION_ZONE_PREP,
+                               "scores": [min(1.0, max(0.0, float(v))) for v in action],  # ALL label scores, label order
                                "frames_started_at": utc(min(a_times)), "frames_ended_at": utc(max(a_times)),
-                               "frame_count": len(w.action_pts)}
+                               "frame_count": len(action_pts)}
         if not embeddings:
             continue  # contract: an analysed window carries its vectors
         event["evidence_ids"] = [m[0]["evidence_id"] for m in evidence]
@@ -601,7 +658,7 @@ def _emit_window(v8, w, utc):
     return sent
 
 
-def reconfigure(worker, name, paths, bindings):
+def reconfigure(worker, name, paths, bindings, zones=None):
     """New desired-state revision, applied live (no restart): start the windows if scene_search was added, stop them
     if it was removed, else take the new interval. Returns the camera's worker (or None)."""
     if not ENABLED or "scene_shm" not in paths:
@@ -612,25 +669,31 @@ def reconfigure(worker, name, paths, bindings):
             print(f"{time.strftime('%T')} {name}: scene windows stopped (scene_search removed)", flush=True)
         return None
     if worker is None:
-        return start_worker(name, paths, bindings)
-    new = settings(bindings)
-    if new["interval_s"] != worker.conf["interval_s"]:
+        return start_worker(name, paths, bindings, zones)
+    new = settings(bindings, zones)
+    if new["interval_s"] != worker.conf["interval_s"] or new["scopes"] != worker.conf["scopes"]:
         worker.conf = new
-        print(f"{time.strftime('%T')} {name}: scene windows: a window every {new['interval_s']:g} s ({new['from']})", flush=True)
+        print(f"{time.strftime('%T')} {name}: scene windows: a window every {new['interval_s']:g} s ({new['from']}), "
+              f"on {_scope_text(new)}", flush=True)
     return worker
 
 
-def start_worker(name, paths, bindings):
+def _scope_text(conf):
+    return ", ".join("full frame" if z is None else f"zone {z} box {tuple(round(v, 2) for v in b)}"
+                     for z, b in conf["scopes"].items()) or "nothing"
+
+
+def start_worker(name, paths, bindings, zones=None):
     if not ENABLED or "scene_shm" not in paths:
         return None
     if not has_scene_search(bindings):
-        print(f"{time.strftime('%T')} {name}: scene windows not started: no full-frame scene_search use case", flush=True)
+        print(f"{time.strftime('%T')} {name}: scene windows not started: no scene_search use case", flush=True)
         return None
-    conf = settings(bindings)
+    conf = settings(bindings, zones)
     w = Windows(name, paths, conf)
     w.start()
     print(f"{time.strftime('%T')} {name}: scene windows on ({conf['from']}): {conf['window_s']:g} s windows, {FPS} frames/s "
           f"kept (height {HEIGHT}), SigLIP2 on {conf['siglip_n']} frame(s) per window, VideoMAE {'on' if conf['action'] else 'off'}, "
-          f"clip {'on' if conf['clip'] else 'off'}, a window every {conf['interval_s']:g} s; "
+          f"clip {'on' if conf['clip'] else 'off'}, a window every {conf['interval_s']:g} s, on {_scope_text(conf)}; "
           f"her interval/trigger scene samples off", flush=True)
     return w
