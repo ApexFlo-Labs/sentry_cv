@@ -5,12 +5,9 @@ ARG BASE
 FROM ${BASE}
 ARG SRC_COMMIT
 USER 0:0
-# Intel GPU user-space drivers updated to the versions on argus-2 (compute runtime 26.31, IGC 2.40, media driver 26.3.2,
-# gmmlib 22.10, libva 2.24.1, Level Zero 1.32, oneVPL 2.16; gpu_drivers/packages.sha256). With the base image's older
-# drivers (compute runtime 25.18, IGC 2.11, media 25.2.4) 20-camera runs on argus-2 hit GPU hangs (i915 fence timeout);
-# with these: 0 hangs in ~20 runs. Same fps (detector alone 315 -> 336 inferences/s).
-COPY gpu_drivers/ /tmp/gpu_drivers/
-RUN dpkg -i /tmp/gpu_drivers/*.deb && rm -rf /tmp/gpu_drivers
+# GPU drivers: ONE set is installed (user decision 2026-12-02 at the merge of Chandana's 0dd0a09..2906e63): ours below
+# (gpu_debs.sha256, compute 26.40), which the scene-window / zone tests ran on. Her argus-2 set (gpu_drivers/, compute
+# 26.31, 0 hangs in ~20 runs there) is kept in the repo but not installed, so the two never mix.
 RUN rm -rf /opt/traffic-pilot /models /opt/sentinel-gst-plugins
 # newer Intel GPU user space (user decision 2026-11-30, after i915 "Fence expiration" GPU hangs with the base's 25.18
 # compute runtime / IGC 2.11 / media 25.2.4 on .64, .92 and argus-2): the exact .debs pinned in gpu_debs.sha256

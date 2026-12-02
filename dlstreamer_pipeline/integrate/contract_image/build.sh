@@ -77,7 +77,6 @@ for so in "$R/integrate/gatesc/cgates.so" "$R/group_ingest/app/strip_meta.so"; d
 done
 
 echo "== 4. image $IMAGE"
-"$B/gpu_drivers/fetch_debs.sh" "$C/gpu_drivers"   # Intel GPU drivers as on argus-2 (no network inside the build)
 cp "$B/Dockerfile" "$C/"
 mkdir -p "$C/gpu-debs"   # GPU_DEBS=<folder>: install exactly the .debs pinned in gpu_debs.sha256 (newer Intel GPU stack)
 if [ -n "${GPU_DEBS:-}" ]; then
