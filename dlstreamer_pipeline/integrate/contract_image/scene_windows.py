@@ -221,18 +221,22 @@ def _mux(Gst, cam, out, meta, k, path):
     ok_w, w = st.get_int("width")
     ok_h, hh = st.get_int("height")
     units = meta[:5 * k].reshape(k, 5)
-    pts = units[:, 0]
-    base = int(pts[pts >= 0].min())
+    pts, dts = units[:, 0], units[:, 1]
+    first_pts = int(pts[pts >= 0].min())  # the clip's first shown frame (reported start)
+    # shift by the earliest timestamp of ANY kind: with B-frames a keyframe is decoded before it is shown (dts < pts);
+    # shifting by the first pts dropped that keyframe's dts, the muxer guessed one and wrote a negative decode step
+    # (2026-12-02: players showed the clips blank; ffmpeg/OpenCV clip it silently)
+    base = int(min(first_pts, int(dts[dts >= 0].min()) if (dts >= 0).any() else first_pts))
     pipe = Gst.parse_launch(f"appsrc name=src format=time ! {parser} ! mp4mux ! filesink location={path}")
     src = pipe.get_by_name("src")
     src.set_property("caps", caps)
     pipe.set_state(Gst.State.PLAYING)
-    off, end_pts = 0, base
+    off, end_pts = 0, first_pts
     for p, d, dur, key, size in units:
         buf = Gst.Buffer.new_wrapped(out[off:off + size].tobytes())
         off += int(size)
         buf.pts = int(p - base) if p >= 0 else Gst.CLOCK_TIME_NONE
-        buf.dts = int(d - base) if d >= 0 and d >= base else Gst.CLOCK_TIME_NONE
+        buf.dts = int(d - base) if d >= 0 else Gst.CLOCK_TIME_NONE
         if dur >= 0:
             buf.duration = int(dur)
             end_pts = max(end_pts, int(p + dur))
@@ -248,7 +252,7 @@ def _mux(Gst, cam, out, meta, k, path):
         raise RuntimeError("mp4 remux failed" if msg is None else msg.parse_error()[0].message)
     with open(path, "rb") as f:
         body = f.read()
-    return body, base, end_pts, int(w if ok_w else 0), int(hh if ok_h else 0)
+    return body, first_pts, end_pts, int(w if ok_w else 0), int(hh if ok_h else 0)
 
 
 def worker_paths(cam, requests, responses):
