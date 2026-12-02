@@ -303,8 +303,19 @@ assert rejected(schemas["evidence.schema.json"], bad)
 assert ext["skippedWindow"] == "reported_with_status_skipped_pressure_and_no_evidence_or_embeddings"
 assert contract["compatibility"]["sceneWindowExtension"]["producedOnlyForSceneSearchCameras"] is True
 
+
+# action labels for management: the file the contract names, 174 labels, hash as in actionProfiles
+import hashlib as _h, json as _j, re as _r
+_here = Path(__file__).resolve().parent
+_lab = _here / "action-profiles" / "videomae-small-ssv2-v1.labels.json"
+_raw = _lab.read_bytes()
+_want = _r.search(r"labels-json-sha256-([0-9a-f]{64})", (_here / "sentry-v8-contract.yaml").read_text()).group(1)
+assert _h.sha256(_raw).hexdigest() == _want, "action labels file does not match the contract hash"
+assert sorted(map(int, _j.loads(_raw))) == list(range(174)), "action labels: keys must be 0..173"
+assert (_here / "ACTION_SCORES.md").exists(), "ACTION_SCORES.md missing"
+
 print(
     f"PASS: {len(schemas)} schemas, {len(events)} V7 wire examples, V8 desired state, "
     "digest/error/status contracts, bounded local handoff, and single-writer ownership; "
-    "scene-window extension (analysed + skipped window, clip, 4 SigLIP2 vectors, all 174 action scores in the event, 12 refusals)"
+    "scene-window extension (analysed + skipped window, clip, 4 SigLIP2 vectors, all 174 action scores in the event with their label file, 12 refusals)"
 )
