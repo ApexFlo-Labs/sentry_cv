@@ -600,6 +600,8 @@ def _emit_window(v8, w, utc):
     mid_pts, _, mid_frame = w.frames[len(w.frames) // 2]
     sent = 0
     targets = [(b, z) for b in bindings for z in (b.get("geometry_ids") or [] if b["scope"] == "geometry" else [None])]
+    targets.sort(key=lambda t: t[1] is not None)  # full frame first: it carries the window's clip when there is one
+    carrier = None  # user request 2026-12-02: ONE clip upload per window; the window's other events point at it
     for b, zone in targets:
         if zone is None:
             siglip, action, action_pts, box = w.siglip, w.action, w.action_pts, None
@@ -620,7 +622,7 @@ def _emit_window(v8, w, utc):
             continue
         # user decision 2026-12-01: the window sends its clip (no extra picture); only when the clip could not be made
         # (e.g. no keyframe yet after a reconnect) one frame of the window is sent so the vectors still have their evidence
-        if w.clip is not None:
+        if w.clip is not None and carrier is None:
             import hashlib
             body, cs, ce, cw, ch = w.clip
             clip_meta = {"schema_version": "7.0", "evidence_id": str(uuid.uuid4()), "observation_id": event["observation_id"],
@@ -632,7 +634,7 @@ def _emit_window(v8, w, utc):
             evidence = [(clip_meta, body)]
         elif box is None:
             evidence = [v8._evidence(event, fid(mid_pts), mid_frame, "frame", None, mid_frame.shape, times[mid_pts])]
-        else:  # zone, no clip: the zone's crop of the middle frame (as her V8 zone samples)
+        else:  # zone: the zone's crop of the middle frame (as her V8 zone samples); the clip is with the carrier event
             hh, ww = mid_frame.shape[:2]
             bounds = (int(box[0] * ww), int(box[1] * hh), int(round(box[2] * ww)), int(round(box[3] * hh)))
             evidence = [v8._evidence(event, fid(mid_pts), np.ascontiguousarray(crop(mid_frame, box)), "scene_region_crop",
@@ -651,6 +653,9 @@ def _emit_window(v8, w, utc):
                                "frame_count": len(action_pts)}
         if not embeddings:
             continue  # contract: an analysed window carries its vectors
+        if w.clip is not None:  # every event of a window with a clip names the event carrying it (the carrier: itself)
+            carrier = carrier or event["observation_id"]
+            event["window"]["clip_observation_id"] = carrier
         event["evidence_ids"] = [m[0]["evidence_id"] for m in evidence]
         event["embedding_ids"] = [e["embedding_id"] for e in embeddings]
         v8._persist(event, evidence, embeddings)

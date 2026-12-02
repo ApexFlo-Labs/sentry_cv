@@ -1243,6 +1243,9 @@
         "frame_count": {
           "type": "integer",
           "minimum": 0
+        },
+        "clip_observation_id": {
+          "$ref": "#/$defs/uuid"
         }
       }
     },

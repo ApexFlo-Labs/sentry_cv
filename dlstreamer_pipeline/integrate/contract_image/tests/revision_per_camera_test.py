@@ -6,7 +6,8 @@ One running container, 3 cameras (tcp replay sources), then:
                                                no camera removed or unavailable; packages carry revision 2
   R3 fps of camera 2 changed (10 -> 5)      -> only camera 2's source rebuilt + its event process restarted;
                                                cameras 1 and 3 untouched (same pids, never unavailable)
-  R4 camera 3 drops the gait profile         -> only camera 3's event process restarted; no source rebuilt
+  R4 camera 3 drops the gait profile         -> applied live in camera 3's process (live_models_patch.py): nothing
+                                                restarted, no source rebuilt
   R5 one revision changes camera 1 (zone) AND camera 2 (fps) -> both applied together; camera 3 untouched
   R6 invalid revision (not increasing)       -> rejected; nothing restarted; previous revision keeps running
   R7 camera 4 added / R8 camera 1 removed / R9 camera 5 added (reuses the idle branch) / R10 remove + add + zone in
@@ -262,7 +263,7 @@ def main():
         for b in c4[2]["bindings"]:
             if b.get("embedding_profile_ids"):
                 b["embedding_profile_ids"] = [p for p in b["embedding_profile_ids"] if p != "gaitbase-v18.1"]
-        step("R4 camera 3 drops the gait profile", state(4, c4), {"event_restart": {"rev-cam-3"}, "source_rebuilt": set()})
+        step("R4 camera 3 drops the gait profile", state(4, c4), {"event_restart": set(), "source_rebuilt": set()})
         c5 = json.loads(json.dumps(c4))  # one revision, two cameras changed together; camera 3 unchanged
         c5[0]["geometry"]["zones"][0]["poly"] = [[0.01, 0.01], [0.99, 0.01], [0.99, 0.99], [0.01, 0.99]]
         c5[0]["geometry"]["zones"][0]["name"] = "Full again"
