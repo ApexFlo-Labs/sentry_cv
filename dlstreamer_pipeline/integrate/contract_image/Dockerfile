@@ -41,7 +41,7 @@ ENV TRAFFIC_PILOT_ROOT=/opt/dls-integrate/worker-root \
     APEX_API_PORT=8080
 # her final configuration (run_best20.sh + run_full9.sh + run_integrate.sh defaults); test/measurement switches are not set
 ENV HANDOFF_PROCESS=1 HANDOFF_QUEUE=64 PIX_VIA_MAP=1 CFACES=1 POLICY_OURS=1 \
-    PIX_JPEG=1 PIX_JPEG_OD=1 PIX_ON_DEMAND=1 PIX_LAZY=1 REGION_DECODE=1 PKG_SHM=1 \
+    PIX_JPEG=1 PIX_JPEG_OD=1 PIX_ON_DEMAND=1 PIX_LAZY=1 PIX_HELD=48 REGION_DECODE=1 PKG_SHM=1 \
     VEH_MODEL=/opt/dls-integrate/home/chandana_optimization/integrate/models/vehicle_qaft_int8_b1.xml \
     CPU_OPT=threads CPU_OPT_THREADS=2 SCENE_DEVICE=NPU BODY_DEVICE=NPU GAIT_DEVICE=NPU HEAD_POSE_DEVICE=NPU \
     WARMUP_S=120 T_GAIT_SCALE=1

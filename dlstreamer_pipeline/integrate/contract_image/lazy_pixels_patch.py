@@ -120,3 +120,13 @@ patch(root / "event_worker_shm.py", [
         _ve.V8EventPipeline._persist = _safe_persist
 '''),
 ])
+
+# the engine may hold up to 64 frames per camera (her cap was 16 = 1.6 s at 10 fps); the image sets PIX_HELD=48 (4.8 s:
+# start-up stalls of the camera process measured up to several seconds). Held frames are GPU frames already decoded:
+# ~3 MB each at 1080p NV12, +100 MB per camera for 48 instead of 16. The shutdown release follows the new size.
+patch(root / "gatesc" / "cgates.c", [
+    ("void *held[16]; long long held_pts[16];", "void *held[64]; long long held_pts[64];  /* lazy_pixels_patch.py: up to 64 */"),
+    ("r->nheld = nheld > 16 ? 16 : nheld < 2 ? 2 : nheld;", "r->nheld = nheld > 64 ? 64 : nheld < 2 ? 2 : nheld;"),
+    ("for (int k = 0; k < 16; k++) if (r->held[k]) { gst_mini_object_unref(r->held[k]); r->held[k] = 0; }",
+     "for (int k = 0; k < 64; k++) if (r->held[k]) { gst_mini_object_unref(r->held[k]); r->held[k] = 0; }"),
+])
