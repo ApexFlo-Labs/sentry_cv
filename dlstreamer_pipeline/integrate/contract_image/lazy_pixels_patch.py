@@ -74,6 +74,9 @@ patch(root / "event_worker_shm.py", [
                 except _PixelsGone:
                     _gone_note("copy")
                     return np.broadcast_to(lazy_zero, tuple(self.shape[:2]) + (3,)).view(_GoneFrame)'''),
+    # the engine waits up to 300 ms for a frame not yet in its hold (below): the event side waits a bit longer
+    ("            wait_s = max(wait_s, 0.08)", "            wait_s = max(wait_s, 0.35)  # lazy_pixels_patch.py (was 0.08)"),
+    ("    def wait_slot(pts, tag, timeout=0.08):", "    def wait_slot(pts, tag, timeout=0.35):  # lazy_pixels_patch.py (was 0.08)"),
     # crops, pictures and packages: wrap her helpers once they are installed
     ('''        _ve.V8EventPipeline._evidence = _lazy_evidence
 ''', '''        _ve.V8EventPipeline._evidence = _lazy_evidence
@@ -145,4 +148,20 @@ patch(root / "gatesc" / "cgates.c", [
      "                }\n"
      "                continue;\n"
      "            }"),
+    # measured 2026-12-03: misses asked for a frame NEWER than the newest held (wanted 56.200 s, held ..56.100 s): the
+    # event branch can be a few ms ahead of the hold branch; the engine answered at once. Now such a request waits.
+    ("long req_done[64]; int thread_started;", "long req_done[64]; long long req_wait_seq[64], req_wait_ns[64]; int thread_started;"),
+    ("            r->req_done[i] = seq; did = 1;\n            void *buf = 0; long long pts = -1;",
+     "            void *buf = 0; long long pts = -1;"),
+    ("            long best = -1;\n", "            long best = -1; long long newest = -1;\n"),
+    ("                if (!r->held[k]) continue;\n", "                if (!r->held[k]) continue;\n                if (r->held_pts[k] > newest) newest = r->held_pts[k];\n"),
+    ("            if (!buf) {  /* requested frame no longer held (lazy_pixels_patch.py: first 10 per camera logged) */\n",
+     "            if (!buf && want >= 0 && want > newest) {  /* not in the hold YET: retried on later passes, up to 300 ms */\n"
+     "                struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);\n"
+     "                long long t = now.tv_sec * 1000000000LL + now.tv_nsec;\n"
+     "                if (r->req_wait_seq[i] != seq) { r->req_wait_seq[i] = seq; r->req_wait_ns[i] = t; }\n"
+     "                if (t - r->req_wait_ns[i] < 300000000LL) continue;\n"
+     "            }\n"
+     "            r->req_done[i] = seq; did = 1;\n"
+     "            if (!buf) {  /* requested frame no longer held (lazy_pixels_patch.py: first 10 per camera logged) */\n"),
 ])
