@@ -80,9 +80,14 @@ done
 echo "== 4. image $IMAGE"
 cp "$B/Dockerfile" "$C/"
 mkdir -p "$C/gpu-debs"   # GPU_DEBS=<folder>: install exactly the .debs pinned in gpu_debs.sha256 (newer Intel GPU stack)
+# GPU_DEBS_LIST=<sha256 list> (default gpu_debs.sha256): another pinned set, e.g. gpu_drivers/packages.sha256 (her
+# argus-2 set; "sum pool/path" lines, files fetched by gpu_drivers/fetch_debs.sh) for a driver comparison build
+LIST="${GPU_DEBS_LIST:-$B/gpu_debs.sha256}"
 if [ -n "${GPU_DEBS:-}" ]; then
-  (cd "$GPU_DEBS" && sha256sum -c --quiet "$B/gpu_debs.sha256") || { echo "GPU_DEBS does not match gpu_debs.sha256"; exit 1; }
-  while read -r _ f; do cp "$GPU_DEBS/$f" "$C/gpu-debs/"; done < "$B/gpu_debs.sha256"
+  grep -v '^#' "$LIST" | while read -r s f; do echo "$s  $(basename "$f")"; done > "$C/gpu-debs.list"
+  (cd "$GPU_DEBS" && sha256sum -c --quiet "$C/gpu-debs.list") || { echo "GPU_DEBS does not match $LIST"; exit 1; }
+  while read -r _ f; do cp "$GPU_DEBS/$f" "$C/gpu-debs/"; done < "$C/gpu-debs.list"
+  rm -f "$C/gpu-debs.list"
   echo "GPU stack: $(ls "$C/gpu-debs" | wc -l) pinned .debs from $GPU_DEBS"
 fi
 ( cd "$C" && find dls -type f ! -name "*.so" -print0 | sort -z | xargs -0 sha256sum ) > "$C/dls/SOURCE_SHA256SUMS"
