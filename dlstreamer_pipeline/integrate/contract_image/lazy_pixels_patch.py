@@ -129,4 +129,20 @@ patch(root / "gatesc" / "cgates.c", [
     ("r->nheld = nheld > 16 ? 16 : nheld < 2 ? 2 : nheld;", "r->nheld = nheld > 64 ? 64 : nheld < 2 ? 2 : nheld;"),
     ("for (int k = 0; k < 16; k++) if (r->held[k]) { gst_mini_object_unref(r->held[k]); r->held[k] = 0; }",
      "for (int k = 0; k < 64; k++) if (r->held[k]) { gst_mini_object_unref(r->held[k]); r->held[k] = 0; }"),
+    # diagnosis on every box: the first 10 misses per camera say what was asked and what was held
+    ("            if (!buf) { __atomic_add_fetch(&hdr(r)[11], 1, __ATOMIC_RELAXED); continue; }  /* requested frame no longer held */",
+     "            if (!buf) {  /* requested frame no longer held (lazy_pixels_patch.py: first 10 per camera logged) */\n"
+     "                long misses = __atomic_add_fetch(&hdr(r)[11], 1, __ATOMIC_RELAXED);\n"
+     "                if (misses <= 10) {\n"
+     "                    long long lo = -1, hi = -1; int n = 0;\n"
+     "                    while (__atomic_exchange_n(&r->lock, 1, __ATOMIC_ACQUIRE)) ;\n"
+     "                    for (int k = 0; k < r->nheld; k++) if (r->held[k]) { n++; long long p = r->held_pts[k];\n"
+     "                        if (lo < 0 || p < lo) lo = p; if (p > hi) hi = p; }\n"
+     "                    long w = r->held_w;\n"
+     "                    __atomic_store_n(&r->lock, 0, __ATOMIC_RELEASE);\n"
+     "                    fprintf(stderr, \"pix miss %ld: wanted pts %.3f s, held %d of %d frames (%.3f..%.3f s), frames held so far %ld\\n\",\n"
+     "                            misses, want / 1e9, n, r->nheld, lo / 1e9, hi / 1e9, w);\n"
+     "                }\n"
+     "                continue;\n"
+     "            }"),
 ])
