@@ -43,7 +43,7 @@ ENV TRAFFIC_PILOT_ROOT=/opt/dls-integrate/worker-root \
 ENV HANDOFF_PROCESS=1 HANDOFF_QUEUE=64 PIX_VIA_MAP=1 CFACES=1 POLICY_OURS=1 \
     PIX_JPEG=1 PIX_JPEG_OD=1 PIX_ON_DEMAND=1 PIX_LAZY=1 PIX_HELD=48 REGION_DECODE=1 PKG_SHM=1 \
     VEH_MODEL=/opt/dls-integrate/home/chandana_optimization/integrate/models/vehicle_qaft_int8_b1.xml \
-    CPU_OPT=threads CPU_OPT_THREADS=2 SCENE_DEVICE=NPU BODY_DEVICE=NPU GAIT_DEVICE=NPU HEAD_POSE_DEVICE=NPU \
+    CPU_OPT=threads CPU_OPT_THREADS=2 SCENE_WINDOWS=1 SCENE_SIGLIP_N=4 SCENE_ACTION_DEVICE=NPU SCENE_DEVICE=NPU BODY_DEVICE=NPU GAIT_DEVICE=NPU HEAD_POSE_DEVICE=NPU \
     WARMUP_S=120 T_GAIT_SCALE=1
 # option A (her run_option_a.sh, commit d6d8d81; user decision 2026-11-24): plates + OCR inside the graph on the native
 # frame (NPU), vehicles >= 80 px, every 5th frame, confirmed plates skipped 60 s, unchanged vehicles skipped; faces every 5th
