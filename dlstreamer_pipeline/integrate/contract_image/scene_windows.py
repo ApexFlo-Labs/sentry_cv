@@ -11,6 +11,10 @@ Design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
             scores), both through the shared model server on the NPU; per scope (full frame and/or zone boxes).
   clip:     the window's own compressed video (cclip.c ring, before the decoder), remuxed to MP4 by the engine - no
             decode, no re-encode; one clip per window, the window's other events point at it (clip_observation_id).
+  trigger:  (user decision 2026-12-04) while a confirmed person/vehicle is present (the object types of
+            scene_trigger_use_case_ids; none named -> both) every window is analysed and sent; while the camera is
+            quiet only one window every SCENE_QUIET_S (60 s; the first one 60 s after activity ends) - the other quiet
+            windows are neither analysed nor sent. SCENE_QUIET_S=0: every window. Event format unchanged (trigger=window).
   pressure: one window waits at most; if the models are still busy when the next window closes, that window is sent
             as skipped (never silently dropped).
   output:   one scene_sample per scope per window (contract sceneWindows).
@@ -37,6 +41,9 @@ if ACTION_DEVICE.upper().startswith("CPU"):
 ACTION_DIR = None                                      # set by the engine (models folder); passed to the camera processes
 ACTION_FRAMES = 16
 CLIP = ENABLED                                         # every window sends its clip (user decision 2026-12-01: no switch)
+# User decision 2026-12-04: windows are TRIGGERED - while a person/vehicle is present every window is analysed and sent;
+# while the camera is quiet only one window every QUIET_S is (the others are neither analysed nor sent). 0 = every window.
+QUIET_S = float(os.getenv("SCENE_QUIET_S") or 60)
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32) * 255  # VideoMAE preprocessor_config.json (ImageNet)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32) * 255
 HEIGHT = int(os.getenv("SCENE_HEIGHT") or 224)        # window frame height; 448 gives zone crops (scope geometry) detail
@@ -399,7 +406,25 @@ def settings(bindings, zones=None):
     interval = min(given) if given else None  # several scene_search bindings: the most frequent one sets the pace
     return {"window_s": WINDOW_S, "siglip_n": SIGLIP_N, "action": ACTION, "clip": CLIP, "scopes": scopes(bindings, zones),
             "interval_s": max(WINDOW_S, float(interval)) if interval else WINDOW_S,
-            "from": f"interval {interval:g} s from desired state" if interval else "no interval: back-to-back"}
+            "from": f"interval {interval:g} s from desired state" if interval else "no interval: back-to-back",
+            "quiet_s": QUIET_S, "trigger_kinds": trigger_kinds(bindings)}
+
+
+def trigger_kinds(bindings):
+    """What makes a camera active for its scene windows: the object types of the use cases scene_search names in
+    scene_trigger_use_case_ids (desired state); none named -> any person or vehicle."""
+    by_id = {b.get("use_case_id"): b for b in bindings or []}
+    kinds = set()
+    for b in bindings or []:
+        if b.get("app") == "scene_search":
+            for uid in b.get("scene_trigger_use_case_ids") or []:
+                kinds.update(t for t in (by_id.get(uid) or {}).get("object_types") or [] if t in ("person", "vehicle"))
+    return kinds or {"person", "vehicle"}
+
+
+def active_now(v8, kinds):
+    """A confirmed, currently seen person/vehicle of the trigger kinds (her V8 presence state; camera main loop only)."""
+    return any(st.get("confirmed") and not st.get("lost") and st.get("kind") in kinds for st in v8.presences.values())
 
 
 class Windows(threading.Thread):
@@ -429,7 +454,10 @@ class Windows(threading.Thread):
         self.cv = threading.Condition()
         self.stats = {"windows": 0, "analysed": 0, "skipped_busy": 0, "gaps": 0, "frames": 0, "siglip": 0, "ms_siglip": 0.0,
                       "ms_window": 0.0, "action": 0, "ms_action": 0.0, "sent": 0, "sent_skipped": 0, "send_errors": 0,
-                      "clips": 0, "clip_failed": 0, "clip_bytes": 0, "ms_clip": 0.0}
+                      "clips": 0, "clip_failed": 0, "clip_bytes": 0, "ms_clip": 0.0,
+                      "triggered": 0, "quiet_sent": 0, "quiet_not_sent": 0}
+        self.active_real = 0.0           # wall time (s) a trigger object was last seen (set by emit, camera main loop)
+        self.last_quiet_real = -1e18     # wall time (s) the last quiet window started
         self.done = queue.Queue(maxsize=64)  # finished windows -> the camera's main loop (the only thread using her V8 code)
         self.last_top = ""
         self.models = threading.Thread(target=self._models, name=f"scene-models-{name}", daemon=True)
@@ -459,7 +487,8 @@ class Windows(threading.Thread):
                 s = self.stats
                 n = max(s["analysed"], 1)
                 print(f"{time.strftime('%T')} {self.name_}: scene windows {s['windows']} (analysed {s['analysed']}, skipped busy "
-                      f"{s['skipped_busy']}, gaps {s['gaps']}), frames/window {s['frames'] / max(s['windows'], 1):.1f}, "
+                      f"{s['skipped_busy']}, gaps {s['gaps']}; triggered {s['triggered']}, quiet sent {s['quiet_sent']}, "
+                      f"quiet not sent {s['quiet_not_sent']}), frames/window {s['frames'] / max(s['windows'], 1):.1f}, "
                       f"SigLIP2 {s['siglip']} ({s['ms_siglip'] / max(s['siglip'], 1):.0f} ms each), VideoMAE {s['action']} "
                       f"({s['ms_action'] / max(s['action'], 1):.0f} ms each, last top: {self.last_top}), window done in "
                       f"{s['ms_window'] / n:.0f} ms, ring missed {self.ring.missed} | sent {s['sent']} "
@@ -473,7 +502,9 @@ class Windows(threading.Thread):
         while newest_pts >= self.win_start + span:
             end = self.win_start + span
             frames = [f for f in self.frames if self.win_start <= f[0] < end]
-            if frames:
+            if frames and not self._wanted(frames[0][1] / 1e9):
+                self.stats["quiet_not_sent"] += 1
+            elif frames:
                 window = SceneWindow(self.name_, frames, self.win_start, end)
                 self.stats["windows"] += 1
                 self.stats["frames"] += len(frames)
@@ -491,6 +522,19 @@ class Windows(threading.Thread):
             self.win_start += int(self.conf["interval_s"] * 1e9)  # next window: management's interval (>= window length)
             if newest_pts - self.win_start > 2 * span:  # long gap in the stream: restart at the newest frame
                 self.win_start = newest_pts
+
+    def _wanted(self, start_real):
+        """Triggered window (a trigger object seen since 1 s before it started) -> yes. Quiet -> one every quiet_s."""
+        quiet_s = self.conf.get("quiet_s") or 0
+        if quiet_s <= 0 or self.active_real >= start_real - 1.0:
+            self.stats["triggered"] += 1
+            self.last_quiet_real = start_real  # the quiet clock restarts: first quiet window quiet_s after activity ends
+            return True
+        if start_real - self.last_quiet_real >= quiet_s:
+            self.last_quiet_real = start_real
+            self.stats["quiet_sent"] += 1
+            return True
+        return False
 
     def _models(self):
         while not self.stopped:
@@ -578,6 +622,8 @@ def emit(worker, v8, utc):
     """Camera main loop: send every finished window (her V8 code is used from this thread only)."""
     if worker is None:
         return
+    if active_now(v8, worker.conf.get("trigger_kinds") or {"person", "vehicle"}):
+        worker.active_real = time.time()  # the window thread reads it when a window closes (a float: no lock needed)
     while True:
         try:
             window = worker.done.get_nowait()
@@ -682,10 +728,10 @@ def reconfigure(worker, name, paths, bindings, zones=None):
     if worker is None:
         return start_worker(name, paths, bindings, zones)
     new = settings(bindings, zones)
-    if new["interval_s"] != worker.conf["interval_s"] or new["scopes"] != worker.conf["scopes"]:
+    if any(new[k] != worker.conf.get(k) for k in ("interval_s", "scopes", "trigger_kinds", "quiet_s")):
         worker.conf = new
         print(f"{time.strftime('%T')} {name}: scene windows: a window every {new['interval_s']:g} s ({new['from']}), "
-              f"on {_scope_text(new)}", flush=True)
+              f"on {_scope_text(new)}; {_trigger_text(new)}", flush=True)
     return worker
 
 
@@ -706,5 +752,12 @@ def start_worker(name, paths, bindings, zones=None):
     print(f"{time.strftime('%T')} {name}: scene windows on ({conf['from']}): {conf['window_s']:g} s windows, {FPS} frames/s "
           f"kept (height {HEIGHT}), SigLIP2 on {conf['siglip_n']} frame(s) per window, VideoMAE {'on' if conf['action'] else 'off'}, "
           f"clip {'on' if conf['clip'] else 'off'}, a window every {conf['interval_s']:g} s, on {_scope_text(conf)}; "
-          f"her interval/trigger scene samples off", flush=True)
+          f"{_trigger_text(conf)}; her interval/trigger scene samples off", flush=True)
     return w
+
+
+def _trigger_text(conf):
+    if not conf.get("quiet_s"):
+        return "every window (SCENE_QUIET_S=0)"
+    return (f"triggered while a {'/'.join(sorted(conf['trigger_kinds']))} is present, else one window every "
+            f"{conf['quiet_s']:g} s")
