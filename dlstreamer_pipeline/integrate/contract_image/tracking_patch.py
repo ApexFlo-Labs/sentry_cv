@@ -114,7 +114,8 @@ patch(V8, [
      "FACE_RECONNECT = os.getenv(\"FACE_RECONNECT\") == \"1\"  # tracking_patch.py\n"
      "FACE_MATCH = float(os.getenv(\"FACE_MATCH\", \"0.45\"))\n"
      "FACE_HOLD_S = float(os.getenv(\"FACE_HOLD_S\", \"1.0\"))\n"
-     "REID_MISSING = os.getenv(\"REID_MISSING\") == \"1\"  # tracking_patch.py\n"),
+     "REID_MISSING = os.getenv(\"REID_MISSING\") == \"1\"  # tracking_patch.py\n"
+     "REID_DEBUG = os.getenv(\"REID_DEBUG\") == \"1\"  # tracking_patch.py: one line per rejoin attempt\n"),
     # helpers next to V8's own reassociation
     ("    def _reassociate(self, kind, box, vector, now, active_keys, class_name=None):\n",
      "    def _missing_people(self, state, box, now, active_keys):  # tracking_patch.py FACE_RECONNECT\n"
@@ -172,6 +173,9 @@ patch(V8, [
      "                continue\n"
      "            scored.append((float(np.dot(vector, st[\"body_vector\"])), st))\n"
      "        scored.sort(key=lambda x: -x[0])\n"
+     "        if REID_DEBUG:\n"
+     "            print(f\"body rejoin try: new track {state.get('track_id')} candidates {len(scored)} best \"\n"
+     "                  f\"{scored[0][0] if scored else -1:.3f} next {scored[1][0] if len(scored) > 1 else -1:.3f}\", flush=True)\n"
      "        if not scored or scored[0][0] < 0.78:\n"
      "            return None\n"
      "        if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.04:\n"
@@ -207,6 +211,9 @@ patch(V8, [
      "                match = self._face_reassociate(state, item.bbox, face_by_track.get(track_id), now, active_keys)\n"
      "                if match is not None:\n"
      "                    recovered_from, state = self._take_over(state, match, key, track_id), match\n"
+     "            if REID_DEBUG and kind == \"person\" and state.get(\"_new\") and state[\"hits\"] == 0:  # tracking_patch.py\n"
+     "                print(f\"new person track {track_id}: body vector {'yes' if vector is not None else 'NO'}, missing/lost people \"\n"
+     "                      f\"with a body vector {sum(1 for s in self.presences.values() if s is not state and s['kind'] == 'person' and s.get('confirmed') and s['track_key'] not in active_keys and s.get('body_vector') is not None)}\", flush=True)\n"
      "            if REID_MISSING and state.get(\"_new\") and not state.get(\"confirmed\") and vector is not None:  # tracking_patch.py\n"
      "                match = self._body_rejoin(state, item.bbox, vector, face_by_track.get(track_id), now, active_keys)\n"
      "                if match is not None:\n"
