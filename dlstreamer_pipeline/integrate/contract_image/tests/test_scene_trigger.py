@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Unit test of the triggered scene windows (user decision 2026-12-04): scene_windows.trigger_kinds / active_now /
-Windows._wanted. No models, no engine.   python3 tests/test_scene_trigger.py"""
+"""Unit test of scene windows following the motion gate (user decision 2026-12-04): Windows.gate_seen / _wanted.
+Gate open (motion, inference runs) -> every window; gate quiet -> one window every SCENE_QUIET_S.
+No models, no engine.   python3 tests/test_scene_trigger.py"""
 import os
 import sys
-import types
 from pathlib import Path
 
 os.environ.setdefault("SCENE_WINDOWS", "1")
@@ -19,39 +19,40 @@ def check(name, ok):
     print(("PASS " if ok else "FAIL ") + name)
 
 
-B = [{"app": "person_presence", "use_case_id": "pp", "object_types": ["person"]},
-     {"app": "vehicle_presence", "use_case_id": "vp", "object_types": ["vehicle"]},
-     {"app": "scene_search", "use_case_id": "s", "scene_trigger_use_case_ids": ["pp"]}]
-check("trigger kinds from scene_trigger_use_case_ids", sw.trigger_kinds(B) == {"person"})
-check("no trigger use cases -> person and vehicle", sw.trigger_kinds([{"app": "scene_search"}]) == {"person", "vehicle"})
-
-v8 = types.SimpleNamespace(presences={"a": {"kind": "vehicle", "confirmed": True, "lost": False}})
-check("vehicle present but trigger is person -> not active", not sw.active_now(v8, {"person"}))
-v8.presences["b"] = {"kind": "person", "confirmed": False, "lost": False}
-check("unconfirmed person -> not active", not sw.active_now(v8, {"person"}))
-v8.presences["c"] = {"kind": "person", "confirmed": True, "lost": True}
-check("lost person -> not active", not sw.active_now(v8, {"person"}))
-v8.presences["d"] = {"kind": "person", "confirmed": True, "lost": False}
-check("confirmed, seen person -> active", sw.active_now(v8, {"person"}))
-
-
-def windows(quiet_s):
-    w = sw.Windows.__new__(sw.Windows)  # only the decision state, no ring / models
+def windows(quiet_s=60):
+    w = sw.Windows.__new__(sw.Windows)  # only the decision state: no ring, no models
     w.conf = {"quiet_s": quiet_s}
     w.stats = {"triggered": 0, "quiet_sent": 0, "quiet_not_sent": 0}
-    w.active_real, w.last_quiet_real = 0.0, -1e18
+    w.active_real, w.last_quiet_real, w.quiet_total, w.quiet_rise_real = 0.0, -1e18, None, 0.0
     return w
 
 
-w = windows(60)
-t0 = 1000.0
-sent = [w._wanted(t0 + 4 * i) for i in range(30)]  # 2 min of quiet 4 s windows
-check("quiet: one window per 60 s (2 of 30 in 2 min)", sum(sent) == 2 and sent[0] and sent[15])
-w.active_real = t0 + 4 * 30 + 2  # someone appears 2 s into the next window
-check("activity during the window -> sent", w._wanted(t0 + 4 * 30))
-check("activity < 1 s before the window -> sent", w._wanted(t0 + 4 * 30 + 2.5))
-check("activity ended 6 s ago and quiet window sent recently -> not sent", not w._wanted(t0 + 4 * 30 + 8))
-w0 = windows(0)
-check("SCENE_QUIET_S=0 -> every window", all(w0._wanted(t0 + 4 * i) for i in range(10)))
+def run(w, seconds, quiet_per_s, t0):
+    """Feed the main loop's view for `seconds` (10 loop passes per second; the engine publishes the quiet count once a
+    second) and close a window every 4 s; returns how many windows were wanted."""
+    total = w.quiet_total or 0
+    wanted = 0
+    for i in range(int(seconds * 10)):
+        now = t0 + i / 10
+        if i % 10 == 0:
+            total += quiet_per_s
+        w.gate_seen(total, now)
+        if i % 40 == 39:  # a window [now-4, now] closes
+            wanted += w._wanted(now - 4)
+    return wanted
+
+
+w = windows()
+t = 1000.0
+check("gate quiet 2 min (10 quiet frames/s): 2 of 30 windows (one per 60 s)", run(w, 120, 10, t) == 2)
+check("gate opens (quiet count stops rising): every window again (15 of 15 in 60 s, after 2.5 s)", run(w, 60, 0, t + 120) >= 14)
+n_after = run(w, 56, 10, t + 180)
+print(f"     (windows wanted in the 56 s after the gate closed: {n_after})")
+check("gate quiet again: only the window that still saw the open gate, then none for 60 s", n_after == 1)
+w2 = windows()
+check("no gate (MOTION_GATE=0 -> None): every window", sum(w2._wanted(t + 4 * i) for i in range(1)) == 1 and
+      all((w2.gate_seen(None, t + 4 * i), w2._wanted(t + 4 * i - 0.5))[1] for i in range(1, 20)))
+w3 = windows(0)
+check("SCENE_QUIET_S=0: every window even with the gate quiet", run(w3, 60, 10, t) == 15)
 print("FAILED", fails) if fails else print("ALL PASS")
 sys.exit(1 if fails else 0)

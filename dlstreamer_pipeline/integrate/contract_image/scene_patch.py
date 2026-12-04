@@ -116,10 +116,11 @@ patch(root / "event_worker_shm.py", [
      "    if scene_worker is not None:  # the scene windows replace her interval/trigger scene samples\n"
      "        v8.scene = None\n"
      "    from pipeline.v8_events import utc as _scene_utc\n"
+     "    motion_gate_on = os.getenv(\"MOTION_GATE\", \"1\") != \"0\"  # scene windows follow the gate (2026-12-04)\n"
      "    id_models = (v8.body, v8.gait, v8.scene)\n"),
     # main loop: finished windows -> scene_sample packages (her V8 code used from this thread only)
     ("        newest = int(H[0])\n        if newest > last_main:\n",
-     "        scene_windows.emit(scene_worker, v8, _scene_utc)\n"
+     "        scene_windows.emit(scene_worker, v8, _scene_utc, quiet_count[0] if motion_gate_on else None)\n"
      "        newest = int(H[0])\n        if newest > last_main:\n"),
 ])
 

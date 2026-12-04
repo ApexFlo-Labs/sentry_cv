@@ -11,10 +11,11 @@ Design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
             scores), both through the shared model server on the NPU; per scope (full frame and/or zone boxes).
   clip:     the window's own compressed video (cclip.c ring, before the decoder), remuxed to MP4 by the engine - no
             decode, no re-encode; one clip per window, the window's other events point at it (clip_observation_id).
-  trigger:  (user decision 2026-12-04) while a confirmed person/vehicle is present (the object types of
-            scene_trigger_use_case_ids; none named -> both) every window is analysed and sent; while the camera is
-            quiet only one window every SCENE_QUIET_S (60 s; the first one 60 s after activity ends) - the other quiet
-            windows are neither analysed nor sent. SCENE_QUIET_S=0: every window. Event format unchanged (trigger=window).
+  trigger:  (user decision 2026-12-04) the camera's MOTION GATE: open (motion seen, inference runs) -> every window is
+            analysed and sent, as before; quiet (no inference) -> only one window every SCENE_QUIET_S (60 s; the first
+            one 60 s after the gate closes) - the other quiet windows are neither analysed nor sent. The gate state comes
+            from its quiet-frame count in the camera's shared-memory header (rising = quiet). SCENE_QUIET_S=0 or
+            MOTION_GATE=0: every window. Event format unchanged (trigger=window).
   pressure: one window waits at most; if the models are still busy when the next window closes, that window is sent
             as skipped (never silently dropped).
   output:   one scene_sample per scope per window (contract sceneWindows).
@@ -41,9 +42,11 @@ if ACTION_DEVICE.upper().startswith("CPU"):
 ACTION_DIR = None                                      # set by the engine (models folder); passed to the camera processes
 ACTION_FRAMES = 16
 CLIP = ENABLED                                         # every window sends its clip (user decision 2026-12-01: no switch)
-# User decision 2026-12-04: windows are TRIGGERED - while a person/vehicle is present every window is analysed and sent;
-# while the camera is quiet only one window every QUIET_S is (the others are neither analysed nor sent). 0 = every window.
+# User decision 2026-12-04: windows follow the camera's MOTION GATE - gate open (motion, inference runs) -> every window
+# is analysed and sent, as before; gate quiet (no inference) -> only one window every QUIET_S (the others are neither
+# analysed nor sent). 0 = every window. MOTION_GATE=0 -> the gate is never quiet -> every window.
 QUIET_S = float(os.getenv("SCENE_QUIET_S") or 60)
+GATE_OPEN_AFTER_S = 2.5  # the quiet-frame count is published once a second: no rise for 2.5 s = the gate is open
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32) * 255  # VideoMAE preprocessor_config.json (ImageNet)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32) * 255
 HEIGHT = int(os.getenv("SCENE_HEIGHT") or 224)        # window frame height; 448 gives zone crops (scope geometry) detail
@@ -407,24 +410,7 @@ def settings(bindings, zones=None):
     return {"window_s": WINDOW_S, "siglip_n": SIGLIP_N, "action": ACTION, "clip": CLIP, "scopes": scopes(bindings, zones),
             "interval_s": max(WINDOW_S, float(interval)) if interval else WINDOW_S,
             "from": f"interval {interval:g} s from desired state" if interval else "no interval: back-to-back",
-            "quiet_s": QUIET_S, "trigger_kinds": trigger_kinds(bindings)}
-
-
-def trigger_kinds(bindings):
-    """What makes a camera active for its scene windows: the object types of the use cases scene_search names in
-    scene_trigger_use_case_ids (desired state); none named -> any person or vehicle."""
-    by_id = {b.get("use_case_id"): b for b in bindings or []}
-    kinds = set()
-    for b in bindings or []:
-        if b.get("app") == "scene_search":
-            for uid in b.get("scene_trigger_use_case_ids") or []:
-                kinds.update(t for t in (by_id.get(uid) or {}).get("object_types") or [] if t in ("person", "vehicle"))
-    return kinds or {"person", "vehicle"}
-
-
-def active_now(v8, kinds):
-    """A confirmed, currently seen person/vehicle of the trigger kinds (her V8 presence state; camera main loop only)."""
-    return any(st.get("confirmed") and not st.get("lost") and st.get("kind") in kinds for st in v8.presences.values())
+            "quiet_s": QUIET_S}
 
 
 class Windows(threading.Thread):
@@ -456,8 +442,10 @@ class Windows(threading.Thread):
                       "ms_window": 0.0, "action": 0, "ms_action": 0.0, "sent": 0, "sent_skipped": 0, "send_errors": 0,
                       "clips": 0, "clip_failed": 0, "clip_bytes": 0, "ms_clip": 0.0,
                       "triggered": 0, "quiet_sent": 0, "quiet_not_sent": 0}
-        self.active_real = 0.0           # wall time (s) a trigger object was last seen (set by emit, camera main loop)
+        self.active_real = 0.0           # wall time (s) the motion gate was last seen open (set by emit, camera main loop)
         self.last_quiet_real = -1e18     # wall time (s) the last quiet window started
+        self.quiet_total = None          # the gate's quiet-frame count last seen
+        self.quiet_rise_real = 0.0       # wall time (s) that count last rose (= the gate was quiet)
         self.done = queue.Queue(maxsize=64)  # finished windows -> the camera's main loop (the only thread using her V8 code)
         self.last_top = ""
         self.models = threading.Thread(target=self._models, name=f"scene-models-{name}", daemon=True)
@@ -523,8 +511,20 @@ class Windows(threading.Thread):
             if newest_pts - self.win_start > 2 * span:  # long gap in the stream: restart at the newest frame
                 self.win_start = newest_pts
 
+    def gate_seen(self, quiet_total, now=None):
+        """Camera main loop: the motion gate's quiet-frame count (None: no gate -> always open). The count rises while
+        the gate keeps frames from the models; no rise for GATE_OPEN_AFTER_S -> the gate is open (motion, inference)."""
+        now = time.time() if now is None else now
+        if quiet_total is not None:
+            if self.quiet_total is not None and quiet_total > self.quiet_total:
+                self.quiet_rise_real = now
+            self.quiet_total = quiet_total
+            if now - self.quiet_rise_real < GATE_OPEN_AFTER_S:
+                return
+        self.active_real = now  # a float: the window thread reads it, no lock needed
+
     def _wanted(self, start_real):
-        """Triggered window (a trigger object seen since 1 s before it started) -> yes. Quiet -> one every quiet_s."""
+        """Gate open during the window (or < 1 s before it) -> yes, as before. Gate quiet -> one every quiet_s."""
         quiet_s = self.conf.get("quiet_s") or 0
         if quiet_s <= 0 or self.active_real >= start_real - 1.0:
             self.stats["triggered"] += 1
@@ -618,12 +618,11 @@ ACTION_MODEL = ("MCG-NJU/videomae-small-finetuned-ssv2", "openvino-fp16-9070d80b
 ACTION_ZONE_PREP = f"scene-window-16f-{HEIGHT}h-zonebox-short224-centercrop224-imagenet-v1"
 
 
-def emit(worker, v8, utc):
+def emit(worker, v8, utc, quiet_total=None):
     """Camera main loop: send every finished window (her V8 code is used from this thread only)."""
     if worker is None:
         return
-    if active_now(v8, worker.conf.get("trigger_kinds") or {"person", "vehicle"}):
-        worker.active_real = time.time()  # the window thread reads it when a window closes (a float: no lock needed)
+    worker.gate_seen(quiet_total)
     while True:
         try:
             window = worker.done.get_nowait()
@@ -728,7 +727,7 @@ def reconfigure(worker, name, paths, bindings, zones=None):
     if worker is None:
         return start_worker(name, paths, bindings, zones)
     new = settings(bindings, zones)
-    if any(new[k] != worker.conf.get(k) for k in ("interval_s", "scopes", "trigger_kinds", "quiet_s")):
+    if any(new[k] != worker.conf.get(k) for k in ("interval_s", "scopes", "quiet_s")):
         worker.conf = new
         print(f"{time.strftime('%T')} {name}: scene windows: a window every {new['interval_s']:g} s ({new['from']}), "
               f"on {_scope_text(new)}; {_trigger_text(new)}", flush=True)
@@ -759,5 +758,4 @@ def start_worker(name, paths, bindings, zones=None):
 def _trigger_text(conf):
     if not conf.get("quiet_s"):
         return "every window (SCENE_QUIET_S=0)"
-    return (f"triggered while a {'/'.join(sorted(conf['trigger_kinds']))} is present, else one window every "
-            f"{conf['quiet_s']:g} s")
+    return f"every window while the motion gate is open, one every {conf['quiet_s']:g} s while it is quiet"
