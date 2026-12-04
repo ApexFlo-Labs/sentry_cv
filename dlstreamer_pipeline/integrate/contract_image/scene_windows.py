@@ -7,15 +7,18 @@ Design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
   camera event process: a thread follows the ring, keeps copies of the newest frames and closes one SceneWindow every
             SCENE_WINDOW_S seconds of stream time (by frame timestamps). A SceneWindow OWNS its frames (copied out of the
             ring), so every model and the clip use exactly the same frames, however late they run.
-  models:   SigLIP2 on SCENE_SIGLIP_N frames of the window, evenly spread (shared model server, NPU, same preprocessing
-            as today: her OpenVINOSceneExtractor). VideoMAE and the clip are later steps (S3, S4).
-  pressure: one window waits at most; if the models are still busy when the next window closes, that window is counted
+  models:   SigLIP2 on SCENE_SIGLIP_N frames of the window, evenly spread, and VideoMAE-small SSv2 on 16 frames (all 174
+            scores), both through the shared model server on the NPU; per scope (full frame and/or zone boxes).
+  clip:     the window's own compressed video (cclip.c ring, before the decoder), remuxed to MP4 by the engine - no
+            decode, no re-encode; one clip per window, the window's other events point at it (clip_observation_id).
+  pressure: one window waits at most; if the models are still busy when the next window closes, that window is sent
             as skipped (never silently dropped).
-SCENE_WINDOWS=1 turns it on (default off = image unchanged); then her interval/trigger scene samples are off in the
-event process (the windows replace them). Package output of windows is a later step (S5); until then results are
-counted and logged only.
+  output:   one scene_sample per scope per window (contract sceneWindows).
+Image default SCENE_WINDOWS=1 (since 553daab); windows run only for cameras whose desired state has scene_search, and
+then her interval/trigger scene samples are off in that camera's event process (the windows replace them).
 """
 import os
+import queue
 import threading
 import time
 import uuid
@@ -427,7 +430,6 @@ class Windows(threading.Thread):
         self.stats = {"windows": 0, "analysed": 0, "skipped_busy": 0, "gaps": 0, "frames": 0, "siglip": 0, "ms_siglip": 0.0,
                       "ms_window": 0.0, "action": 0, "ms_action": 0.0, "sent": 0, "sent_skipped": 0, "send_errors": 0,
                       "clips": 0, "clip_failed": 0, "clip_bytes": 0, "ms_clip": 0.0}
-        import queue
         self.done = queue.Queue(maxsize=64)  # finished windows -> the camera's main loop (the only thread using her V8 code)
         self.last_top = ""
         self.models = threading.Thread(target=self._models, name=f"scene-models-{name}", daemon=True)
@@ -562,7 +564,7 @@ class Windows(threading.Thread):
     def _hand_over(self, window):
         try:
             self.done.put_nowait(window)
-        except Exception:  # main loop far behind: count it (the window is lost, not silently)
+        except queue.Full:  # main loop far behind: count it (the window is lost, not silently)
             self.stats["send_errors"] += 1
 
 
@@ -579,7 +581,7 @@ def emit(worker, v8, utc):
     while True:
         try:
             window = worker.done.get_nowait()
-        except Exception:
+        except queue.Empty:
             return
         try:
             sent = _emit_window(v8, window, utc)
