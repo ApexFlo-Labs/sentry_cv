@@ -17,16 +17,7 @@ match exactly (count given), or the build stops.
 import sys
 from pathlib import Path
 
-
-def patch(path, edits):
-    text = path.read_text(encoding="utf-8")
-    for old, new, *count in edits:
-        n, want = text.count(old), (count[0] if count else 1)
-        if n != want:
-            sys.exit(f"PATCH FAILED {path.name}: expected {want} match(es), found {n}:\n{old}")
-        text = text.replace(old, new)
-    path.write_text(text, encoding="utf-8")
-    print(f"patched {path} ({len(edits)} edits)")
+from patchlib import patch  # the shared exact-replacement helper
 
 
 root = Path(sys.argv[1])

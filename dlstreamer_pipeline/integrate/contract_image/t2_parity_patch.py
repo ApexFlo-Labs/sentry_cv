@@ -15,16 +15,7 @@ apply_contract_patch.py; every replacement must match exactly once, or the build
 import sys
 from pathlib import Path
 
-
-def patch(path, edits):
-    text = path.read_text(encoding="utf-8")
-    for old, new in edits:
-        n = text.count(old)
-        if n != 1:
-            sys.exit(f"PATCH FAILED {path.name}: expected 1 match, found {n}:\n{old}")
-        text = text.replace(old, new)
-    path.write_text(text, encoding="utf-8")
-    print(f"patched {path} ({len(edits)} edits)")
+from patchlib import patch  # the shared exact-replacement helper
 
 
 root = Path(sys.argv[1])

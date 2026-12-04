@@ -34,6 +34,7 @@ class FaultHandler(socketserver.StreamRequestHandler):
     attempts: Path
     save_faces = None
     save_clips = None
+    save_evidence = None
     observations = None
 
     def handle(self):
@@ -110,6 +111,13 @@ class FaultHandler(socketserver.StreamRequestHandler):
             for ev in manifest.get("evidence") or []:
                 if ev["metadata"].get("evidence_type") == "clip":
                     (self.save_clips / (manifest["observation"]["observation_id"] + ".mp4")).write_bytes(parts[ev["part_name"]])
+        if self.save_evidence and status in (200, 201):  # every picture/clip as sent: <dir>/<observation_id>/<evidence_id>.<ext>
+            d = self.save_evidence / manifest["observation"]["observation_id"]
+            d.mkdir(exist_ok=True)
+            for ev in manifest.get("evidence") or []:
+                ext = {"image/jpeg": ".jpg", "image/png": ".png", "video/mp4": ".mp4"}.get(ev["metadata"].get("content_type"), ".bin")
+                (d / (ev["metadata"]["evidence_id"] + ext)).write_bytes(parts[ev["part_name"]])
+                (d / (ev["metadata"]["evidence_id"] + ".json")).write_text(json.dumps(ev["metadata"]))
         self._send(status, payload)
 
     def _log(self, record):
@@ -138,6 +146,7 @@ def main():
     p.add_argument("--save-faces", type=Path)
     p.add_argument("--observations", type=Path)
     p.add_argument("--save-clips", type=Path)  # scene-window clips for viewing in tests: <observation_id>.mp4
+    p.add_argument("--save-evidence", type=Path)  # every evidence part (proof videos): <observation_id>/<evidence_id>.<ext>
     a = p.parse_args()
     if a.save_faces:
         a.save_faces.mkdir(parents=True, exist_ok=True)
@@ -145,6 +154,9 @@ def main():
     if a.save_clips:
         a.save_clips.mkdir(parents=True, exist_ok=True)
     FaultHandler.save_clips = a.save_clips
+    if a.save_evidence:
+        a.save_evidence.mkdir(parents=True, exist_ok=True)
+    FaultHandler.save_evidence = a.save_evidence
     FaultHandler.observations = a.observations
     a.socket.unlink(missing_ok=True)
     FaultHandler.store = Store(a.schemas, a.log, a.status, None, 0, 0)
