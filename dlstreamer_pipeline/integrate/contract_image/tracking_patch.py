@@ -16,6 +16,13 @@
                  continues that presence (presence_recovered if it was already lost; silent continuation if only missing,
                  as if the tracker had kept the ID). While such a person is missing nearby, a new track waits up to
                  FACE_HOLD_S (1 s, faces come every 5th frame) before it is confirmed; all other tracks confirm as before.
+  REID_MISSING=1 (user 2026-12-04: one person sent as several presences) the same continuation by BODY vector: a new, not
+                 yet confirmed person track is compared with confirmed people that are MISSING (not seen, not yet lost:
+                 < 5 s) or LOST nearby, with V8's own rule (TransReID cosine >= 0.78, 0.04 ahead of the next, V8's
+                 recovery distance, face veto). Without it V8 joins only LOST people (missing >= 5 s) and only on the
+                 track's first frame, and REID_ON_NEW computes the vector only when someone is already lost; a detector
+                 flicker (zero-term tracker: new track id) shorter than 5 s therefore always made a new presence
+                 (proof run 2026-12-04, cam-02: 13 of 39 person presences, one office chair sent as 6 people).
 Applied after anpr_patch.py; every replacement must match exactly once, or the build stops.
 
     tracking_patch.py <context>/home/chandana_optimization/integrate
@@ -68,7 +75,10 @@ patch(root / "event_worker_shm.py", [
      "                            v8.body = id_models[0]  # tracking_patch.py BODY_EVERY: body on every Nth frame (V8 keeps <= 1/s per person)\n"
      "                        reid_now = None\n"
      "                        if reid_on_new and v8.body is None and id_models[0] is not None:  # tracking_patch.py REID_ON_NEW\n"
-     "                            if any(st[\"kind\"] == \"person\" and st[\"lost\"] and st.get(\"body_vector\") is not None for st in v8.presences.values()):\n"
+     "                            _seen = {str(d.metadata[\"track_id\"]) for d in packet.detections if d.metadata.get(\"track_id\") is not None}\n"
+     "                            if any(st[\"kind\"] == \"person\" and st.get(\"body_vector\") is not None and (st[\"lost\"] or (\n"
+     "                                    reid_missing and st.get(\"confirmed\") and st[\"track_id\"] not in _seen))\n"
+     "                                   for st in v8.presences.values()):  # tracking_patch.py REID_MISSING: missing too\n"
      "                                reid_now = {str(d.metadata[\"track_id\"]) for d in packet.detections\n"
      "                                            if d.class_name == \"pedestrian\" and d.metadata.get(\"track_id\") is not None\n"
      "                                            and (\"person\", str(d.metadata[\"track_id\"])) not in v8.tracks}\n"
@@ -81,6 +91,7 @@ patch(root / "event_worker_shm.py", [
     ("    id_count = [0]\n",
      "    id_count = [0]\n"
      "    reid_on_new = os.getenv(\"REID_ON_NEW\") == \"1\"  # tracking_patch.py\n"
+     "    reid_missing = os.getenv(\"REID_MISSING\") == \"1\"  # tracking_patch.py\n"
      "    reid_count = [0]  # body vectors computed for new tracks (tracking_patch.py)\n"
      "    body_every = int(os.getenv(\"BODY_EVERY\", \"0\"))  # tracking_patch.py: body model on every Nth frame (0 = her schedule only)\n"
      "    if reid_on_new:\n"
@@ -102,7 +113,8 @@ patch(V8, [
      "import uuid\n"
      "FACE_RECONNECT = os.getenv(\"FACE_RECONNECT\") == \"1\"  # tracking_patch.py\n"
      "FACE_MATCH = float(os.getenv(\"FACE_MATCH\", \"0.45\"))\n"
-     "FACE_HOLD_S = float(os.getenv(\"FACE_HOLD_S\", \"1.0\"))\n"),
+     "FACE_HOLD_S = float(os.getenv(\"FACE_HOLD_S\", \"1.0\"))\n"
+     "REID_MISSING = os.getenv(\"REID_MISSING\") == \"1\"  # tracking_patch.py\n"),
     # helpers next to V8's own reassociation
     ("    def _reassociate(self, kind, box, vector, now, active_keys, class_name=None):\n",
      "    def _missing_people(self, state, box, now, active_keys):  # tracking_patch.py FACE_RECONNECT\n"
@@ -146,6 +158,44 @@ patch(V8, [
      "              f\"track {scored[0][1]['track_id']} -> new track, quality {float(face.quality):.2f}\", flush=True)\n"
      "        return scored[0][1]\n"
      "\n"
+     "    def _body_rejoin(self, state, box, vector, face, now, active_keys):  # tracking_patch.py REID_MISSING\n"
+     "        \"\"\"A missing or lost confirmed person nearby that this new track's body vector matches by V8's rule.\"\"\"\n"
+     "        scored = []\n"
+     "        for st in self.presences.values():\n"
+     "            if (st is state or st[\"kind\"] != \"person\" or not st.get(\"confirmed\") or st[\"track_key\"] in active_keys\n"
+     "                    or st.get(\"body_vector\") is None):\n"
+     "                continue\n"
+     "            _, ended_after = self._presence_timeouts(st)\n"
+     "            if now - st[\"last_seen\"] > ended_after:\n"
+     "                continue\n"
+     "            if np.linalg.norm(np.subtract(self._center(box), self._center(st[\"box\"]))) > self._recovery_distance_limit(st, box):\n"
+     "                continue\n"
+     "            scored.append((float(np.dot(vector, st[\"body_vector\"])), st))\n"
+     "        scored.sort(key=lambda x: -x[0])\n"
+     "        if not scored or scored[0][0] < 0.78:\n"
+     "            return None\n"
+     "        if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.04:\n"
+     "            return None\n"
+     "        match = scored[0][1]\n"
+     "        if face is not None and getattr(face, \"embedding\", None) is not None and match.get(\"face_mem\"):\n"
+     "            fv = np.asarray(face.embedding, np.float32).reshape(-1)\n"
+     "            fv = fv / (np.linalg.norm(fv) + 1e-9)\n"
+     "            if max(float(np.dot(fv, m)) for _, m in match[\"face_mem\"]) < 0.20:  # face veto, as on V8's body join\n"
+     "                return None\n"
+     "        if self.telemetry is not None:\n"
+     "            self.telemetry.count(\"body_rejoin\")\n"
+     "        print(f\"body rejoin: similarity {scored[0][0]:.3f} missing {now - match['last_seen']:.1f} s \"\n"
+     "              f\"lost={match['lost']} track {match['track_id']} -> new track\", flush=True)\n"
+     "        return match\n"
+     "\n"
+     "    def _take_over(self, new_state, match, key, track_id):  # tracking_patch.py: the new track continues match\n"
+     "        self.presences.pop(new_state[\"id\"], None)\n"
+     "        self.tracks.pop(match[\"track_key\"], None)\n"
+     "        previous = match[\"track_id\"]\n"
+     "        match[\"track_key\"], match[\"track_id\"] = key, track_id\n"
+     "        self.tracks[key] = match\n"
+     "        return previous if match[\"lost\"] else None  # lost: presence_recovered; only missing: silent continuation\n"
+     "\n"
      "    def _reassociate(self, kind, box, vector, now, active_keys, class_name=None):\n"),
     # a brand-new person presence is marked, so only those can be joined to a missing person by face
     ("                    self.presences[state[\"id\"]] = state\n",
@@ -156,13 +206,11 @@ patch(V8, [
      "            if FACE_RECONNECT and state.get(\"_new\") and not state.get(\"confirmed\"):  # tracking_patch.py\n"
      "                match = self._face_reassociate(state, item.bbox, face_by_track.get(track_id), now, active_keys)\n"
      "                if match is not None:\n"
-     "                    self.presences.pop(state[\"id\"], None)\n"
-     "                    self.tracks.pop(match[\"track_key\"], None)\n"
-     "                    previous = match[\"track_id\"]\n"
-     "                    match[\"track_key\"], match[\"track_id\"] = key, track_id\n"
-     "                    self.tracks[key] = match\n"
-     "                    recovered_from = previous if match[\"lost\"] else None  # only missing: silent continuation\n"
-     "                    state = match\n"
+     "                    recovered_from, state = self._take_over(state, match, key, track_id), match\n"
+     "            if REID_MISSING and state.get(\"_new\") and not state.get(\"confirmed\") and vector is not None:  # tracking_patch.py\n"
+     "                match = self._body_rejoin(state, item.bbox, vector, face_by_track.get(track_id), now, active_keys)\n"
+     "                if match is not None:\n"
+     "                    recovered_from, state = self._take_over(state, match, key, track_id), match\n"
      "            previous_last_seen = state[\"last_seen\"]\n"),
     # face memory: the 5 best faces of each person
     ("            if vector is not None:\n"
