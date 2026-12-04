@@ -14,6 +14,9 @@ SRC_COMMIT=${SRC_COMMIT:-$HEAD_COMMIT}
 BASE=ghcr.io/kiranmaibattu-cyber/sentinel-cv-runtime@sha256:f82000d80084517537a5b014e8228f48815e47962f0ff9fd31002acb448e4718
 TAG=${TAG:-v1}
 IMAGE=localhost/sentinel-cv-dls-integrate:$TAG
+# 2026-12-04: no silent fallback to the base image's old GPU stack (25.18). A build without GPU_DEBS crashed every
+# worker at startup ("longjmp causes uninitialized stack frame", exit -11). GPU_DEBS=none builds on the base stack on purpose.
+[ -n "${GPU_DEBS:-}" ] || { echo "GPU_DEBS not set: give the folder with the pinned .debs (gpu_debs.sha256), or GPU_DEBS=none for the base image's GPU stack"; exit 1; }
 
 echo "== 1. her code at $SRC_COMMIT, her layout (setup_layout.sh) under /opt/dls-integrate/home/chandana_optimization"
 rm -rf "$C"; mkdir -p "$C/dls/home/chandana_optimization"
@@ -83,7 +86,7 @@ mkdir -p "$C/gpu-debs"   # GPU_DEBS=<folder>: install exactly the .debs pinned i
 # GPU_DEBS_LIST=<sha256 list> (default gpu_debs.sha256): another pinned set, e.g. gpu_drivers/packages.sha256 (her
 # argus-2 set; "sum pool/path" lines, files fetched by gpu_drivers/fetch_debs.sh) for a driver comparison build
 LIST="${GPU_DEBS_LIST:-$B/gpu_debs.sha256}"
-if [ -n "${GPU_DEBS:-}" ]; then
+if [ "$GPU_DEBS" != none ]; then
   grep -v '^#' "$LIST" | while read -r s f; do echo "$s  $(basename "$f")"; done > "$C/gpu-debs.list"
   (cd "$GPU_DEBS" && sha256sum -c --quiet "$C/gpu-debs.list") || { echo "GPU_DEBS does not match $LIST"; exit 1; }
   while read -r _ f; do cp "$GPU_DEBS/$f" "$C/gpu-debs/"; done < "$C/gpu-debs.list"
