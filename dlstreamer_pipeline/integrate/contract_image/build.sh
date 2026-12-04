@@ -17,6 +17,9 @@ IMAGE=localhost/sentinel-cv-dls-integrate:$TAG
 # 2026-12-04: no silent fallback to the base image's old GPU stack (25.18). A build without GPU_DEBS crashed every
 # worker at startup ("longjmp causes uninitialized stack frame", exit -11). GPU_DEBS=none builds on the base stack on purpose.
 [ -n "${GPU_DEBS:-}" ] || { echo "GPU_DEBS not set: give the folder with the pinned .debs (gpu_debs.sha256), or GPU_DEBS=none for the base image's GPU stack"; exit 1; }
+# every switch the image sets must reach the engine (its environment allow-list), or it is silently off (2026-12-04)
+python3 "$B/tests/check_env_allowlist.py" "$B" | grep -v "^note" || true
+python3 "$B/tests/check_env_allowlist.py" "$B" > /dev/null || { echo "image switch not passed to the engine (see FAIL above)"; exit 1; }
 
 echo "== 1. her code at $SRC_COMMIT, her layout (setup_layout.sh) under /opt/dls-integrate/home/chandana_optimization"
 rm -rf "$C"; mkdir -p "$C/dls/home/chandana_optimization"
