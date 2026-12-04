@@ -11,11 +11,12 @@ Design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
             scores), both through the shared model server on the NPU; per scope (full frame and/or zone boxes).
   clip:     the window's own compressed video (cclip.c ring, before the decoder), remuxed to MP4 by the engine - no
             decode, no re-encode; one clip per window, the window's other events point at it (clip_observation_id).
-  trigger:  (user decision 2026-12-04) the camera's MOTION GATE: open (motion seen, inference runs) -> every window is
-            analysed and sent, as before; quiet (no inference) -> only one window every SCENE_QUIET_S (60 s; the first
-            one 60 s after the gate closes) - the other quiet windows are neither analysed nor sent. The gate state comes
-            from its quiet-frame count in the camera's shared-memory header (rising = quiet). SCENE_QUIET_S=0 or
-            MOTION_GATE=0: every window. Event format unchanged (trigger=window).
+  trigger:  (user decisions 2026-12-04) each camera's own MOTION GATE: gate OFF (motion seen, frames go through,
+            inference runs) -> every window is analysed and sent, as before; gate ON (no motion, frames blocked, no
+            inference) -> only one window every SCENE_QUIET_S (300 s = 5 min; the first one 5 min after the gate went ON)
+            - the other windows are neither analysed nor sent. The gate state comes from its quiet-frame count in the
+            camera's shared-memory header (rising = gate ON). SCENE_QUIET_S=0 or MOTION_GATE=0 (gate feature off):
+            every window. Event format unchanged (trigger=window).
   pressure: one window waits at most; if the models are still busy when the next window closes, that window is sent
             as skipped (never silently dropped).
   output:   one scene_sample per scope per window (contract sceneWindows).
@@ -42,11 +43,11 @@ if ACTION_DEVICE.upper().startswith("CPU"):
 ACTION_DIR = None                                      # set by the engine (models folder); passed to the camera processes
 ACTION_FRAMES = 16
 CLIP = ENABLED                                         # every window sends its clip (user decision 2026-12-01: no switch)
-# User decision 2026-12-04: windows follow the camera's MOTION GATE - gate open (motion, inference runs) -> every window
-# is analysed and sent, as before; gate quiet (no inference) -> only one window every QUIET_S (the others are neither
-# analysed nor sent). 0 = every window. MOTION_GATE=0 -> the gate is never quiet -> every window.
-QUIET_S = float(os.getenv("SCENE_QUIET_S") or 60)
-GATE_OPEN_AFTER_S = 2.5  # the quiet-frame count is published once a second: no rise for 2.5 s = the gate is open
+# User decisions 2026-12-04: windows follow the camera's MOTION GATE - gate OFF (motion, inference runs) -> every window
+# is analysed and sent, as before; gate ON (no motion, no inference) -> only one window every QUIET_S, 5 min (the others
+# are neither analysed nor sent). 0 = every window. MOTION_GATE=0 (gate feature off) -> every window.
+QUIET_S = float(os.getenv("SCENE_QUIET_S") or 300)
+GATE_OPEN_AFTER_S = 2.5  # the quiet-frame count is published once a second: no rise for 2.5 s = gate OFF (frames go through)
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32) * 255  # VideoMAE preprocessor_config.json (ImageNet)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32) * 255
 HEIGHT = int(os.getenv("SCENE_HEIGHT") or 224)        # window frame height; 448 gives zone crops (scope geometry) detail
@@ -758,4 +759,4 @@ def start_worker(name, paths, bindings, zones=None):
 def _trigger_text(conf):
     if not conf.get("quiet_s"):
         return "every window (SCENE_QUIET_S=0)"
-    return f"every window while the motion gate is open, one every {conf['quiet_s']:g} s while it is quiet"
+    return f"every window while the motion gate is OFF (motion), one every {conf['quiet_s']:g} s while it is ON (no motion)"

@@ -52,6 +52,8 @@ check("gate quiet again: only the window that still saw the open gate, then none
 w2 = windows()
 check("no gate (MOTION_GATE=0 -> None): every window", sum(w2._wanted(t + 4 * i) for i in range(1)) == 1 and
       all((w2.gate_seen(None, t + 4 * i), w2._wanted(t + 4 * i - 0.5))[1] for i in range(1, 20)))
+w5 = windows(sw.QUIET_S)
+check(f"image default {sw.QUIET_S:g} s: gate ON 20 min -> 4 windows (one per 5 min)", sw.QUIET_S == 300 and run(w5, 1200, 10, t) == 4)
 w3 = windows(0)
 check("SCENE_QUIET_S=0: every window even with the gate quiet", run(w3, 60, 10, t) == 15)
 print("FAILED", fails) if fails else print("ALL PASS")
