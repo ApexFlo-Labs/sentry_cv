@@ -51,6 +51,7 @@ python3 "$B/face_patch.py" "$R/integrate"        # WHENet pose + clear-face gate
 python3 "$B/orig_pixels_patch.py" "$R/integrate" # crops from the original NV12 frame, crop area only (user decision 2026-11-24)
 python3 "$B/anpr_patch.py" "$R/integrate"        # ANPR like the face path: plate + OCR C step on NV12 crops (user decision 2026-11-25)
 python3 "$B/tracking_patch.py" "$R/integrate"    # tracking test switches: TRACKER_TYPE, REID_ON_NEW (defaults unchanged)
+python3 "$B/line_cross_patch.py" "$R/integrate"  # line crossing with hysteresis: slow crossings no longer lost (user 2026-12-06)
 python3 "$B/scene_patch.py" "$R/integrate"       # scene windows: small-frame ring + windows, SCENE_WINDOWS=1 (user decision 2026-12-01)
 python3 "$B/usecase_patch.py" "$R/integrate"     # use-case gates: fire/plates/faces/scene only when the camera's use case is on (live)
 python3 "$B/shutdown_patch.py" "$R/integrate"    # clean stop: C on-demand frame threads stopped before the graph goes to NULL
