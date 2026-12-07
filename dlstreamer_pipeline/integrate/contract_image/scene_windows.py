@@ -17,6 +17,13 @@ Design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
             - the other windows are neither analysed nor sent. The gate state comes from its quiet-frame count in the
             camera's shared-memory header (rising = gate ON). SCENE_QUIET_S=0 or MOTION_GATE=0 (gate feature off):
             every window. Event format unchanged (trigger=window).
+            (user decisions 2026-12-07) after the gate, a PICTURE CHANGE check per scope (full frame, or only inside
+            the zone box; change_fraction, plain pixel arithmetic, no model): only scopes whose picture changed are
+            analysed and sent; each scope still goes once every SCENE_QUIET_S on its own clock. SCENE_CHANGE=0: off.
+  clips:    (user decisions 2026-12-07) not every window: activity starts, something changed since the last clip (scene
+            vector or a clear action), or SCENE_CLIP_MAX_GAP_S (10 min) of activity without one. A window without a
+            clip sends one picture (full frame: middle frame; zone: its crop). Quiet windows never carry a clip.
+            SCENE_CLIP_RULE=every: a clip with every window (as before).
   pressure: one window waits at most; if the models are still busy when the next window closes, that window is sent
             as skipped (never silently dropped).
   output:   one scene_sample per scope per window (contract sceneWindows).
@@ -47,6 +54,22 @@ CLIP = ENABLED                                         # every window sends its 
 # is analysed and sent, as before; gate ON (no motion, no inference) -> only one window every QUIET_S, 5 min (the others
 # are neither analysed nor sent). 0 = every window. MOTION_GATE=0 (gate feature off) -> every window.
 QUIET_S = float(os.getenv("SCENE_QUIET_S") or 300)
+# User decisions 2026-12-07: (1) a second check after the gate - did the picture of the scope (full frame or zone) change
+# in this window? Only changed scopes are analysed and sent (plus one every QUIET_S per scope). (2) Clips only when
+# activity starts, when something changed since the last clip (scene vector or clear action), or CLIP_MAX_GAP_S
+# without a clip during activity; other windows send one picture instead (the existing no-clip path).
+CHANGE = ENABLED and os.getenv("SCENE_CHANGE", "1") != "0"   # 0 = no picture check, every gated window (as before)
+CHANGE_PIXEL = int(os.getenv("SCENE_CHANGE_PIXEL") or 15)     # brightness step that counts as changed (as gvamotiondetect)
+# share of the scope that must change. Calibrated 2026-12-07 (~/Documents/scene-change-2026-12-07): still scenes
+# 0.000-0.003, a far person walking at the back of the office 0.004+, shutters moving 0.009-0.18, a flag in wind 0.003-0.007
+CHANGE_AREA = float(os.getenv("SCENE_CHANGE_AREA") or 0.004)
+CHANGE_GAP_S = 1.0                                            # frames compared about 1 s apart (slow shutters too)
+CHANGE_WIDTH = 128                                            # the check's picture width (pixels)
+CLIP_RULE = os.getenv("SCENE_CLIP_RULE") or "change"          # change = rules above; every = a clip with every window
+CLIP_START_GAP = 2           # activity "starts" when no window of the camera was analysed for change in the 2 before
+CLIP_SIM = float(os.getenv("SCENE_CLIP_SIM") or 0.85)         # scene vector cosine to the last clip's below this = new
+CLIP_ACTION = float(os.getenv("SCENE_CLIP_ACTION") or 0.30)   # VideoMAE top score at/above this = a clear action
+CLIP_MAX_GAP_S = float(os.getenv("SCENE_CLIP_MAX_GAP_S") or 600)  # activity without a clip this long -> one anyway
 GATE_OPEN_AFTER_S = 2.5  # the quiet-frame count is published once a second: no rise for 2.5 s = gate OFF (frames go through)
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32) * 255  # VideoMAE preprocessor_config.json (ImageNet)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32) * 255
@@ -344,7 +367,7 @@ class Ring:
 class SceneWindow:
     """One analysed time window: the source of truth for its embeddings, action scores and clip."""
     __slots__ = ("window_id", "camera", "start_pts", "end_pts", "start_real", "end_real", "frames", "siglip", "ms",
-                 "action", "action_pts", "status", "clip", "zones")
+                 "action", "action_pts", "status", "clip", "zones", "todo", "starts", "clip_why")
 
     def __init__(self, camera, frames, start_pts, end_pts):
         self.window_id = str(uuid.uuid4())
@@ -359,6 +382,9 @@ class SceneWindow:
         self.status = "analysed"                 # or "skipped_pressure" (contract: reported, never silently dropped)
         self.clip = None                         # (mp4 bytes, start_pts, end_pts, width, height) from the engine
         self.zones = {}                          # zone id -> {"box", "siglip", "action", "action_pts"} (scope geometry)
+        self.todo = {None: "every"}              # scope (None = full frame, else zone id) -> why it is analysed
+        self.starts = False                      # first active window after a quiet time (activity starts)
+        self.clip_why = None                     # why this window carries a clip (start/scene/action/long/every)
 
 
 def pick(n, k):
@@ -399,6 +425,25 @@ def crop(frame, box):
     h, w = frame.shape[:2]
     x1, y1, x2, y2 = int(box[0] * w), int(box[1] * h), int(round(box[2] * w)), int(round(box[3] * h))
     return frame[y1:max(y2, y1 + 2), x1:max(x2, x1 + 2)]
+
+
+def change_fraction(frames, box=None):
+    """Picture-change check (user decision 2026-12-07; no model, CPU arithmetic on the window's own small frames): the
+    largest share of the scope's pixels whose brightness changed by more than CHANGE_PIXEL between two frames about
+    CHANGE_GAP_S apart. 0.0 = nothing moved in this scope during the window."""
+    import cv2
+    gray = []
+    for _, _, f in frames:
+        g = cv2.cvtColor(np.ascontiguousarray(crop(f, box)), cv2.COLOR_BGR2GRAY)
+        h, w = g.shape
+        if w > CHANGE_WIDTH:  # same detail for every scope size; also evens out sensor noise
+            g = cv2.resize(g, (CHANGE_WIDTH, max(2, round(h * CHANGE_WIDTH / w))), interpolation=cv2.INTER_AREA)
+        gray.append(cv2.GaussianBlur(g, (3, 3), 0))
+    gap = max(1, round(CHANGE_GAP_S * FPS))
+    best = 0.0
+    for i in range(len(gray) - gap):
+        best = max(best, float(np.count_nonzero(cv2.absdiff(gray[i], gray[i + gap]) > CHANGE_PIXEL)) / gray[i].size)
+    return best
 
 
 def settings(bindings, zones=None):
@@ -442,9 +487,17 @@ class Windows(threading.Thread):
         self.stats = {"windows": 0, "analysed": 0, "skipped_busy": 0, "gaps": 0, "frames": 0, "siglip": 0, "ms_siglip": 0.0,
                       "ms_window": 0.0, "action": 0, "ms_action": 0.0, "sent": 0, "sent_skipped": 0, "send_errors": 0,
                       "clips": 0, "clip_failed": 0, "clip_bytes": 0, "ms_clip": 0.0,
-                      "triggered": 0, "quiet_sent": 0, "quiet_not_sent": 0}
+                      "triggered": 0, "quiet_sent": 0, "quiet_not_sent": 0, "unchanged": 0, "scopes_run": 0,
+                      "scopes_unchanged": 0, "clip_start": 0, "clip_scene": 0, "clip_action": 0, "clip_long": 0,
+                      "clip_none": 0}
         self.active_real = 0.0           # wall time (s) the motion gate was last seen open (set by emit, camera main loop)
-        self.last_quiet_real = -1e18     # wall time (s) the last quiet window started
+        self.last_sent = {}              # scope -> wall time (s) its last window started (quiet clock, per scope)
+        self.slot = 0                    # window slots closed so far (reader thread)
+        self.last_active_slot = -10**9   # slot of the last window analysed because of change (activity)
+        self.start_pending = False       # an activity-start window was skipped under pressure: the next one is the start
+        self.clip_ref = {}               # scope -> (unit scene vector, top action index) at the last clip
+        self.last_clip_real = -1e18      # wall time (s) of the last clip's window
+        self.last_clip_info = ""
         self.quiet_total = None          # the gate's quiet-frame count last seen
         self.quiet_rise_real = 0.0       # wall time (s) that count last rose (= the gate was quiet)
         self.done = queue.Queue(maxsize=64)  # finished windows -> the camera's main loop (the only thread using her V8 code)
@@ -483,7 +536,10 @@ class Windows(threading.Thread):
                       f"{s['ms_window'] / n:.0f} ms, ring missed {self.ring.missed} | sent {s['sent']} "
                       f"(skipped reported {s['sent_skipped']}, errors {s['send_errors']}) | clips {s['clips']} "
                       f"({s['clip_bytes'] / max(s['clips'], 1) / 1e6:.2f} MB, {s['ms_clip'] / max(s['clips'], 1):.0f} ms each), "
-                      f"clip failed {s['clip_failed']}", flush=True)
+                      f"clip failed {s['clip_failed']} | picture check: unchanged windows {s['unchanged']}, scopes run "
+                      f"{s['scopes_run']}, scopes unchanged {s['scopes_unchanged']} | clip why: start {s['clip_start']}, "
+                      f"scene {s['clip_scene']}, action {s['clip_action']}, long {s['clip_long']}, none {s['clip_none']}"
+                      f"{' (' + self.last_clip_info + ')' if self.last_clip_info else ''}", flush=True)
             time.sleep(0.05)
 
     def _close_windows(self, newest_pts):
@@ -491,10 +547,18 @@ class Windows(threading.Thread):
         while newest_pts >= self.win_start + span:
             end = self.win_start + span
             frames = [f for f in self.frames if self.win_start <= f[0] < end]
-            if frames and not self._wanted(frames[0][1] / 1e9):
-                self.stats["quiet_not_sent"] += 1
-            elif frames:
+            self.slot += 1
+            todo = self._plan(frames) if frames else None  # {} = nothing to analyse (counted in _plan)
+            if not frames:
+                self.stats["gaps"] += 1
+            elif todo:
                 window = SceneWindow(self.name_, frames, self.win_start, end)
+                window.todo = todo
+                active = any(why != "quiet" for why in todo.values())  # analysed because of motion + picture change
+                if active:
+                    window.starts = self.slot - self.last_active_slot > CLIP_START_GAP or self.start_pending
+                    self.start_pending = False
+                    self.last_active_slot = self.slot
                 self.stats["windows"] += 1
                 self.stats["frames"] += len(frames)
                 with self.cv:
@@ -502,12 +566,11 @@ class Windows(threading.Thread):
                         self.stats["skipped_busy"] += 1
                         window.status = "skipped_pressure"
                         window.frames = window.frames[len(window.frames) // 2:len(window.frames) // 2 + 1]  # keep times only
+                        self.start_pending = self.start_pending or window.starts  # its start clip: next active window
                         self._hand_over(window)
                     else:
                         self.pending = window
                         self.cv.notify()
-            else:
-                self.stats["gaps"] += 1
             self.win_start += int(self.conf["interval_s"] * 1e9)  # next window: management's interval (>= window length)
             if newest_pts - self.win_start > 2 * span:  # long gap in the stream: restart at the newest frame
                 self.win_start = newest_pts
@@ -524,18 +587,39 @@ class Windows(threading.Thread):
                 return
         self.active_real = now  # a float: the window thread reads it, no lock needed
 
-    def _wanted(self, start_real):
-        """Gate open during the window (or < 1 s before it) -> yes, as before. Gate quiet -> one every quiet_s."""
+    def _plan(self, frames):
+        """Which scopes this window analyses and sends (user decisions 2026-12-04 / 2026-12-07), scope -> why:
+          check 1, the camera MOTION GATE: open during the window (or < 1 s before it);
+          check 2, the PICTURE CHANGE of the scope (full frame, or only inside the zone box): change_fraction >= CHANGE_AREA;
+          both yes -> "change". Otherwise the scope still goes once every quiet_s (its own clock) -> "quiet".
+        SCENE_QUIET_S=0: the gate is not asked and there is no quiet window. SCENE_CHANGE=0: no picture check (gate only,
+        as before 2026-12-07). Returns {} when nothing goes (counted)."""
+        start_real = frames[0][1] / 1e9
         quiet_s = self.conf.get("quiet_s") or 0
-        if quiet_s <= 0 or self.active_real >= start_real - 1.0:
+        gate_open = quiet_s <= 0 or self.active_real >= start_real - 1.0
+        out = {}
+        for zone, box in (self.conf.get("scopes") or {None: None}).items():
+            if gate_open:
+                if not CHANGE:
+                    out[zone] = "gate"
+                elif change_fraction(frames, box) >= CHANGE_AREA:
+                    out[zone] = "change"
+                else:
+                    self.stats["scopes_unchanged"] += 1
+            if zone not in out and quiet_s > 0 and start_real - self.last_sent.get(zone, -1e18) >= quiet_s:
+                out[zone] = "quiet"
+            if zone in out:  # the scope's quiet clock restarts: its next quiet window quiet_s after this one
+                self.last_sent[zone] = start_real
+        if any(why != "quiet" for why in out.values()):
             self.stats["triggered"] += 1
-            self.last_quiet_real = start_real  # the quiet clock restarts: first quiet window quiet_s after activity ends
-            return True
-        if start_real - self.last_quiet_real >= quiet_s:
-            self.last_quiet_real = start_real
+        elif out:
             self.stats["quiet_sent"] += 1
-            return True
-        return False
+        elif gate_open:
+            self.stats["unchanged"] += 1      # motion somewhere, but no scope's picture changed (parked car, people still)
+        else:
+            self.stats["quiet_not_sent"] += 1
+        self.stats["scopes_run"] += len(out)
+        return out
 
     def _models(self):
         while not self.stopped:
@@ -548,6 +632,8 @@ class Windows(threading.Thread):
             t0 = time.perf_counter()
             try:
                 for zone, box in (self.conf.get("scopes") or {None: None}).items():
+                    if zone not in window.todo:
+                        continue  # this scope's picture did not change (and its quiet window is not due)
                     r = {"box": box, "siglip": [], "action": None, "action_pts": []}
                     frames = [(pts, tr, crop(f, box)) for pts, tr, f in window.frames]  # views: the zone's box only
                     if self.siglip is not None:
@@ -573,9 +659,15 @@ class Windows(threading.Thread):
                     else:
                         window.zones[zone] = r
                 if self.conf["clip"]:
-                    t = time.perf_counter()
-                    window.clip = self._request_clip(window)
-                    self.stats["ms_clip"] += (time.perf_counter() - t) * 1000
+                    window.clip_why = self._clip_why(window)
+                    if window.clip_why:
+                        t = time.perf_counter()
+                        window.clip = self._request_clip(window)
+                        self.stats["ms_clip"] += (time.perf_counter() - t) * 1000
+                        if window.clip is not None:
+                            self._clip_sent(window)
+                    else:
+                        self.stats["clip_none"] += 1  # the window sends one picture instead (its events, as before)
                 self.stats["analysed"] += 1
             except Exception as exc:  # noqa: BLE001
                 print(f"{time.strftime('%T')} {self.name_}: scene window error: {type(exc).__name__}: {exc}", flush=True)
@@ -584,6 +676,71 @@ class Windows(threading.Thread):
             self._hand_over(window)
             with self.cv:
                 self.pending = None
+
+    def _scope_results(self, window):
+        """scope -> (unit scene vector or None, top action index or None, top action score) for the analysed scopes."""
+        out = {}
+        for zone in window.todo:
+            if zone is None:
+                siglip, action = window.siglip, window.action
+            elif zone in window.zones:
+                siglip, action = window.zones[zone]["siglip"], window.zones[zone]["action"]
+            else:
+                continue
+            vec = None
+            if siglip:
+                v = np.mean([np.asarray(x, dtype=np.float32).reshape(-1) for _, x in siglip], axis=0)
+                n = float(np.linalg.norm(v))
+                vec = v / n if n > 0 else None
+            top = int(np.argmax(action)) if action is not None else None
+            out[zone] = (vec, top, float(action[top]) if top is not None else 0.0)
+        return out
+
+    def _clip_why(self, window):
+        """User decisions 2026-12-07: a window carries the clip only when
+          start  - activity starts (first window analysed for change after CLIP_START_GAP windows without), or
+          scene  - a changed scope looks different from its picture at the last clip (scene vector cosine < CLIP_SIM), or
+          action - a changed scope has a clear action (top score >= CLIP_ACTION) other than at the last clip, or
+          long   - activity goes on and the last clip is CLIP_MAX_GAP_S old.
+        Quiet windows (nothing changed, sent once every quiet_s) never carry a clip. SCENE_CLIP_RULE=every: every window."""
+        if CLIP_RULE == "every":
+            return "every"
+        changed = [z for z, why in window.todo.items() if why != "quiet"]
+        if not changed:
+            return None
+        if window.starts:
+            self.stats["clip_start"] += 1
+            return "start"
+        results = self._scope_results(window)
+        notes = []
+        for zone in changed:
+            if zone not in results:
+                continue
+            vec, top, score = results[zone]
+            ref = self.clip_ref.get(zone)
+            if ref is None:
+                self.stats["clip_scene"] += 1
+                return "scene"  # this scope has never been on a clip
+            if vec is not None and ref[0] is not None:
+                cos = float(np.dot(vec, ref[0]))
+                notes.append(f"{zone or 'frame'} cos {cos:.2f}")
+                if cos < CLIP_SIM:
+                    self.stats["clip_scene"] += 1
+                    return "scene"
+            if top is not None and score >= CLIP_ACTION and top != ref[1]:
+                self.stats["clip_action"] += 1
+                return "action"
+        self.last_clip_info = ", ".join(notes)
+        if window.start_real / 1e9 - self.last_clip_real >= CLIP_MAX_GAP_S:
+            self.stats["clip_long"] += 1
+            return "long"
+        return None
+
+    def _clip_sent(self, window):
+        """The clip went out: each analysed scope's picture/action now is what the next windows are compared with."""
+        for zone, (vec, top, _) in self._scope_results(window).items():
+            self.clip_ref[zone] = (vec, top)
+        self.last_clip_real = window.start_real / 1e9
 
     def _request_clip(self, window):
         """Ask the engine for the window's clip (its own compressed video, remuxed); None if it cannot be made."""
@@ -655,6 +812,8 @@ def _emit_window(v8, w, utc):
     targets.sort(key=lambda t: t[1] is not None)  # full frame first: it carries the window's clip when there is one
     carrier = None  # user request 2026-12-02: ONE clip upload per window; the window's other events point at it
     for b, zone in targets:
+        if zone not in w.todo:
+            continue  # 2026-12-07: this scope's picture did not change in the window (not analysed, nothing to send)
         if zone is None:
             siglip, action, action_pts, box = w.siglip, w.action, w.action_pts, None
         elif zone in w.zones:
@@ -672,8 +831,9 @@ def _emit_window(v8, w, utc):
             v8._persist(event)
             sent += 1
             continue
-        # user decision 2026-12-01: the window sends its clip (no extra picture); only when the clip could not be made
-        # (e.g. no keyframe yet after a reconnect) one frame of the window is sent so the vectors still have their evidence
+        # user decision 2026-12-01: a window with a clip sends the clip (no extra picture). Without a clip - not due under
+        # the clip rules (2026-12-07), or it could not be made (no keyframe yet after a reconnect) - one frame of the
+        # window is sent instead so the vectors still have their evidence
         if w.clip is not None and carrier is None:
             import hashlib
             body, cs, ce, cw, ch = w.clip
@@ -757,6 +917,10 @@ def start_worker(name, paths, bindings, zones=None):
 
 
 def _trigger_text(conf):
+    check = (f"a scope only when its picture changed (>= {CHANGE_AREA:g} of it)" if CHANGE else "every scope (SCENE_CHANGE=0)")
+    clips = ("clips: activity start / scene or action changed since the last clip / "
+             f"{CLIP_MAX_GAP_S:g} s without" if CLIP_RULE != "every" else "clips: every window")
     if not conf.get("quiet_s"):
-        return "every window (SCENE_QUIET_S=0)"
-    return f"every window while the motion gate is OFF (motion), one every {conf['quiet_s']:g} s while it is ON (no motion)"
+        return f"every window, {check} (SCENE_QUIET_S=0); {clips}"
+    return (f"windows while the motion gate is OFF (motion): {check}; one per scope every {conf['quiet_s']:g} s "
+            f"otherwise; {clips}")

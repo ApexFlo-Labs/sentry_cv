@@ -1,6 +1,9 @@
 """Self-test of scene_windows.py without the engine: a fake small-frame ring written as cscene.c writes it, the
 window thread on top (no models), then the VideoMAE crop/normalize helpers.
-    SCENE_WINDOWS=1 SCENE_SIGLIP_N=0 SCENE_ACTION=0 python3 scene_windows_selftest.py <dir holding scene_windows.py>"""
+    SCENE_WINDOWS=1 SCENE_SIGLIP_N=0 SCENE_ACTION=0 SCENE_QUIET_S=0 SCENE_CHANGE=0 \
+        python3 scene_windows_selftest.py <dir holding scene_windows.py> [<integrate dir> <contract schema dir>]
+(SCENE_QUIET_S=0 SCENE_CHANGE=0: every window, so the ring/window mechanics are tested; the gate and picture-change
+rules are tested in test_scene_trigger.py.)"""
 import os
 import sys
 import time
@@ -118,5 +121,35 @@ if len(sys.argv) > 3:
         for f in ("deployment_id", "camera_id", "stream_session_id", "source_frame_id", "presence_id", "use_case_id"):
             assert f not in child or f not in ev or child[f] == ev[f], f"{f} association mismatch"
     print("package check PASS: window with its clip only (4 SigLIP2 into the clip, 174 action scores), window without clip (fallback frame), skipped window: all match the contract")
+    # 2026-12-07: only the scopes whose picture changed are sent; windows without a clip send a picture
+    sent.clear()
+    v8.bindings = [{"app": "scene_search", "scope": "full_frame", "use_case_id": "scene-1"},
+                   {"app": "scene_search", "scope": "geometry", "geometry_ids": ["z1"], "use_case_id": "scene-z"}]
+    zres = {"box": (0.2, 0.2, 0.6, 0.8), "siglip": list(win.siglip), "action": win.action, "action_pts": win.action_pts}
+    zonly = sw.SceneWindow("cam01", frames, 0, 4_000_000_000)
+    zonly.todo, zonly.zones = {"z1": "change"}, {"z1": dict(zres)}
+    assert sw._emit_window(v8, zonly, utc) == 1, "only the changed zone is sent"
+    ev, media, embs = sent[-1]
+    assert ev["zone_id"] == "z1" and [m[0]["evidence_type"] for m in media] == ["scene_region_crop"]
+    assert "clip_observation_id" not in ev["window"] and len(ev["action"]["scores"]) == 174
+    fonly = sw.SceneWindow("cam01", frames, 0, 4_000_000_000)
+    fonly.siglip, fonly.action, fonly.action_pts = list(win.siglip), win.action, win.action_pts
+    fonly.todo = {None: "change"}
+    assert sw._emit_window(v8, fonly, utc) == 1, "the unchanged zone is not sent"
+    ev4, media4, embs4 = sent[-1]
+    assert ev4["zone_id"] is None and [m[0]["evidence_type"] for m in media4] == ["frame"]
+    both = sw.SceneWindow("cam01", frames, 0, 4_000_000_000)
+    both.siglip, both.action, both.action_pts, both.clip = list(win.siglip), win.action, win.action_pts, win.clip
+    both.todo, both.zones = {None: "change", "z1": "change"}, {"z1": dict(zres)}
+    assert sw._emit_window(v8, both, utc) == 2
+    (ev5, media5, _), (ev6, media6, _) = sent[-2:]
+    assert [m[0]["evidence_type"] for m in media5] == ["clip"] and [m[0]["evidence_type"] for m in media6] == ["scene_region_crop"]
+    assert ev6["window"]["clip_observation_id"] == ev5["observation_id"]
+    for ev_, media_, embs_ in sent:
+        for name, item in [("observation", ev_)] + [("evidence", m[0]) for m in media_] + [("embedding", e) for e in embs_]:
+            errors = sorted(schema[name].iter_errors(item), key=str)
+            assert not errors, f"{name}: {errors[0].message}"
+    print("package check PASS (2026-12-07): changed zone only (crop, no clip), full frame only (frame, no clip), "
+          "both with clip (zone points at it): all match the contract")
 print("SELFTEST PASS")
 os._exit(0)
