@@ -498,6 +498,7 @@ class Windows(threading.Thread):
         self.clip_ref = {}               # scope -> (unit scene vector, top action index) at the last clip
         self.last_clip_real = -1e18      # wall time (s) of the last clip's window
         self.last_clip_info = ""
+        self.clip_detail = ""            # why the last clip decision said yes (logged with the clip)
         self.quiet_total = None          # the gate's quiet-frame count last seen
         self.quiet_rise_real = 0.0       # wall time (s) that count last rose (= the gate was quiet)
         self.done = queue.Queue(maxsize=64)  # finished windows -> the camera's main loop (the only thread using her V8 code)
@@ -666,6 +667,8 @@ class Windows(threading.Thread):
                         self.stats["ms_clip"] += (time.perf_counter() - t) * 1000
                         if window.clip is not None:
                             self._clip_sent(window)
+                            print(f"{time.strftime('%T')} {self.name_}: scene clip ({window.clip_why}: "
+                                  f"{self.clip_detail})", flush=True)
                     else:
                         self.stats["clip_none"] += 1  # the window sends one picture instead (its events, as before)
                 self.stats["analysed"] += 1
@@ -710,6 +713,7 @@ class Windows(threading.Thread):
             return None
         if window.starts:
             self.stats["clip_start"] += 1
+            self.clip_detail = "activity starts"
             return "start"
         results = self._scope_results(window)
         notes = []
@@ -720,21 +724,29 @@ class Windows(threading.Thread):
             ref = self.clip_ref.get(zone)
             if ref is None:
                 self.stats["clip_scene"] += 1
+                self.clip_detail = f"{zone or 'frame'}: never on a clip yet"
                 return "scene"  # this scope has never been on a clip
             if vec is not None and ref[0] is not None:
                 cos = float(np.dot(vec, ref[0]))
                 notes.append(f"{zone or 'frame'} cos {cos:.2f}")
                 if cos < CLIP_SIM:
                     self.stats["clip_scene"] += 1
+                    self.clip_detail = f"{zone or 'frame'}: scene cos {cos:.2f} to the last clip (< {CLIP_SIM:g})"
                     return "scene"
             if top is not None and score >= CLIP_ACTION and top != ref[1]:
                 self.stats["clip_action"] += 1
+                self.clip_detail = (f"{zone or 'frame'}: action {self._label(top)} {score:.2f} "
+                                    f"(last clip: {self._label(ref[1])})")
                 return "action"
         self.last_clip_info = ", ".join(notes)
         if window.start_real / 1e9 - self.last_clip_real >= CLIP_MAX_GAP_S:
             self.stats["clip_long"] += 1
+            self.clip_detail = f"no clip for {window.start_real / 1e9 - self.last_clip_real:.0f} s of activity"
             return "long"
         return None
+
+    def _label(self, i):
+        return "-" if i is None else (self.labels[i] if i < len(self.labels) else str(i))
 
     def _clip_sent(self, window):
         """The clip went out: each analysed scope's picture/action now is what the next windows are compared with."""

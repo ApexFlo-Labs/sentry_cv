@@ -49,6 +49,7 @@ def windows(quiet_s=300, scopes=None):
                               "clip_start", "clip_scene", "clip_action", "clip_long", "clip_none")}
     w.active_real, w.quiet_total, w.quiet_rise_real = 0.0, None, 0.0
     w.last_sent, w.clip_ref, w.last_clip_real, w.last_clip_info = {}, {}, -1e18, ""
+    w.labels, w.clip_detail = [f"label{i}" for i in range(174)], ""
     w.slot, w.last_active_slot, w.start_pending = 0, -10**9, False
     return w
 
