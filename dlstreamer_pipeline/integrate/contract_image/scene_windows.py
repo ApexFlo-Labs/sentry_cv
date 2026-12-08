@@ -20,6 +20,9 @@ Design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
             (user decisions 2026-12-07) after the gate, a PICTURE CHANGE check per scope (full frame, or only inside
             the zone box; change_fraction, plain pixel arithmetic, no model): only scopes whose picture changed are
             analysed and sent; each scope still goes once every SCENE_QUIET_S on its own clock. SCENE_CHANGE=0: off.
+            (user decision 2026-12-08) SETTLE: the first window after a scope's picture stops changing is sent once
+            (picture, no clip), so management sees the settled state (shutter fully open) in seconds, not at the next
+            5-min window. SCENE_SETTLE=0: off.
   clips:    (user decisions 2026-12-07) not every window: activity starts, something changed since the last clip (scene
             vector or a clear action), or SCENE_CLIP_MAX_GAP_S (10 min) of activity without one. A window without a
             clip sends one picture (full frame: middle frame; zone: its crop). Quiet windows never carry a clip.
@@ -65,6 +68,9 @@ CHANGE_PIXEL = int(os.getenv("SCENE_CHANGE_PIXEL") or 15)     # brightness step 
 CHANGE_AREA = float(os.getenv("SCENE_CHANGE_AREA") or 0.004)
 CHANGE_GAP_S = 1.0                                            # frames compared about 1 s apart (slow shutters too)
 CHANGE_WIDTH = 128                                            # the check's picture width (pixels)
+# user decision 2026-12-08: one "settled" window per scope when its picture stops changing (passive: no clip, no start)
+SETTLE = CHANGE and os.getenv("SCENE_SETTLE", "1") != "0"
+PASSIVE = ("quiet", "settle")  # scope reasons that are not activity
 CLIP_RULE = os.getenv("SCENE_CLIP_RULE") or "change"          # change = rules above; every = a clip with every window
 CLIP_START_GAP = 2           # activity "starts" when no window of the camera was analysed for change in the 2 before
 CLIP_SIM = float(os.getenv("SCENE_CLIP_SIM") or 0.85)         # scene vector cosine to the last clip's below this = new
@@ -489,9 +495,10 @@ class Windows(threading.Thread):
                       "clips": 0, "clip_failed": 0, "clip_bytes": 0, "ms_clip": 0.0,
                       "triggered": 0, "quiet_sent": 0, "quiet_not_sent": 0, "unchanged": 0, "scopes_run": 0,
                       "scopes_unchanged": 0, "clip_start": 0, "clip_scene": 0, "clip_action": 0, "clip_long": 0,
-                      "clip_none": 0}
+                      "clip_none": 0, "settle": 0}
         self.active_real = 0.0           # wall time (s) the motion gate was last seen open (set by emit, camera main loop)
         self.last_sent = {}              # scope -> wall time (s) its last window started (quiet clock, per scope)
+        self.moving = {}                 # scope -> its last window was sent for change (the next still one = settle)
         self.slot = 0                    # window slots closed so far (reader thread)
         self.last_active_slot = -10**9   # slot of the last window analysed because of change (activity)
         self.start_pending = False       # an activity-start window was skipped under pressure: the next one is the start
@@ -538,7 +545,7 @@ class Windows(threading.Thread):
                       f"(skipped reported {s['sent_skipped']}, errors {s['send_errors']}) | clips {s['clips']} "
                       f"({s['clip_bytes'] / max(s['clips'], 1) / 1e6:.2f} MB, {s['ms_clip'] / max(s['clips'], 1):.0f} ms each), "
                       f"clip failed {s['clip_failed']} | picture check: unchanged windows {s['unchanged']}, scopes run "
-                      f"{s['scopes_run']}, scopes unchanged {s['scopes_unchanged']} | clip why: start {s['clip_start']}, "
+                      f"{s['scopes_run']}, scopes unchanged {s['scopes_unchanged']}, settled {s['settle']} | clip why: start {s['clip_start']}, "
                       f"scene {s['clip_scene']}, action {s['clip_action']}, long {s['clip_long']}, none {s['clip_none']}"
                       f"{' (' + self.last_clip_info + ')' if self.last_clip_info else ''}", flush=True)
             time.sleep(0.05)
@@ -555,7 +562,7 @@ class Windows(threading.Thread):
             elif todo:
                 window = SceneWindow(self.name_, frames, self.win_start, end)
                 window.todo = todo
-                active = any(why != "quiet" for why in todo.values())  # analysed because of motion + picture change
+                active = any(why not in PASSIVE for why in todo.values())  # analysed because of motion + picture change
                 if active:
                     window.starts = self.slot - self.last_active_slot > CLIP_START_GAP or self.start_pending
                     self.start_pending = False
@@ -568,6 +575,9 @@ class Windows(threading.Thread):
                         window.status = "skipped_pressure"
                         window.frames = window.frames[len(window.frames) // 2:len(window.frames) // 2 + 1]  # keep times only
                         self.start_pending = self.start_pending or window.starts  # its start clip: next active window
+                        for zone, why in todo.items():  # its settled picture was not analysed: the next window is
+                            if why == "settle":
+                                self.moving[zone] = True
                         self._hand_over(window)
                     else:
                         self.pending = window
@@ -592,7 +602,8 @@ class Windows(threading.Thread):
         """Which scopes this window analyses and sends (user decisions 2026-12-04 / 2026-12-07), scope -> why:
           check 1, the camera MOTION GATE: open during the window (or < 1 s before it);
           check 2, the PICTURE CHANGE of the scope (full frame, or only inside the zone box): change_fraction >= CHANGE_AREA;
-          both yes -> "change". Otherwise the scope still goes once every quiet_s (its own clock) -> "quiet".
+          both yes -> "change". Not changed, but the scope's previous window was -> "settle" (2026-12-08, once: the
+          settled picture). Otherwise the scope still goes once every quiet_s (its own clock) -> "quiet".
         SCENE_QUIET_S=0: the gate is not asked and there is no quiet window. SCENE_CHANGE=0: no picture check (gate only,
         as before 2026-12-07). Returns {} when nothing goes (counted)."""
         start_real = frames[0][1] / 1e9
@@ -607,11 +618,15 @@ class Windows(threading.Thread):
                     out[zone] = "change"
                 else:
                     self.stats["scopes_unchanged"] += 1
+            if zone not in out and SETTLE and self.moving.get(zone):
+                out[zone] = "settle"  # gate open or not: the picture stopped changing
+                self.stats["settle"] += 1
+            self.moving[zone] = out.get(zone) == "change"
             if zone not in out and quiet_s > 0 and start_real - self.last_sent.get(zone, -1e18) >= quiet_s:
                 out[zone] = "quiet"
             if zone in out:  # the scope's quiet clock restarts: its next quiet window quiet_s after this one
                 self.last_sent[zone] = start_real
-        if any(why != "quiet" for why in out.values()):
+        if any(why not in PASSIVE for why in out.values()):
             self.stats["triggered"] += 1
         elif out:
             self.stats["quiet_sent"] += 1
@@ -705,10 +720,10 @@ class Windows(threading.Thread):
           scene  - a changed scope looks different from its picture at the last clip (scene vector cosine < CLIP_SIM), or
           action - a changed scope has a clear action (top score >= CLIP_ACTION) other than at the last clip, or
           long   - activity goes on and the last clip is CLIP_MAX_GAP_S old.
-        Quiet windows (nothing changed, sent once every quiet_s) never carry a clip. SCENE_CLIP_RULE=every: every window."""
+        Quiet and settled windows (nothing changing) never carry a clip. SCENE_CLIP_RULE=every: every window."""
         if CLIP_RULE == "every":
             return "every"
-        changed = [z for z, why in window.todo.items() if why != "quiet"]
+        changed = [z for z, why in window.todo.items() if why not in PASSIVE]
         if not changed:
             return None
         if window.starts:

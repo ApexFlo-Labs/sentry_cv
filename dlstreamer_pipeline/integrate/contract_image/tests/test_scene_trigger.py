@@ -4,6 +4,7 @@
   2026-12-07: after the gate, a picture-change check per scope (full frame / zone box); only changed scopes go, each
               scope still once every SCENE_QUIET_S; clips only on activity start / scene or action change since the
               last clip / SCENE_CLIP_MAX_GAP_S without one.
+  2026-12-08: the first still window after a scope's change is sent once ("settle": the settled picture, no clip).
 python3 tests/test_scene_trigger.py"""
 import os
 import sys
@@ -46,9 +47,9 @@ def windows(quiet_s=300, scopes=None):
     w = sw.Windows.__new__(sw.Windows)  # only the decision state: no ring, no models
     w.conf = {"quiet_s": quiet_s, "scopes": scopes if scopes is not None else {None: None}}
     w.stats = {k: 0 for k in ("triggered", "quiet_sent", "quiet_not_sent", "unchanged", "scopes_run", "scopes_unchanged",
-                              "clip_start", "clip_scene", "clip_action", "clip_long", "clip_none")}
+                              "clip_start", "clip_scene", "clip_action", "clip_long", "clip_none", "settle")}
     w.active_real, w.quiet_total, w.quiet_rise_real = 0.0, None, 0.0
-    w.last_sent, w.clip_ref, w.last_clip_real, w.last_clip_info = {}, {}, -1e18, ""
+    w.last_sent, w.clip_ref, w.last_clip_real, w.last_clip_info, w.moving = {}, {}, -1e18, "", {}
     w.labels, w.clip_detail = [f"label{i}" for i in range(174)], ""
     w.slot, w.last_active_slot, w.start_pending = 0, -10**9, False
     return w
@@ -87,8 +88,11 @@ gate(w, True, t + 400)
 check("gate open + picture changes: analysed for change", w._plan(frames(t + 396, (0.1, 0.1, 0.5, 0.6))) == {None: "change"})
 gate(w, False, t + 404)
 gate(w, False, t + 408)
+check("gate open, then the picture stops changing: one settled window",
+      w._plan(frames(t + 400)) == {None: "settle"})
+check("still after the settled window: nothing", w._plan(frames(t + 404)) == {})
 check("gate quiet but picture changes (e.g. flicker the gate ignores): not analysed (both must say yes)",
-      w._plan(frames(t + 404, (0.1, 0.1, 0.5, 0.6))) == {})
+      w._plan(frames(t + 408, (0.1, 0.1, 0.5, 0.6))) == {})
 n = sum(bool(w._plan(frames(t + 408 + 4 * k))) for k in range(150) if gate(w, False, t + 412 + 4 * k) or True)
 check(f"gate quiet 10 min: one window per 5 min (got {n})", n == 2)
 
@@ -103,12 +107,32 @@ check(f"movement inside the shutter zone: full frame + shutter analysed, door no
       plan == {None: "change", "shutter": "change"})
 gate(w, True, t + 12)
 plan = w._plan(frames(t + 8, (0.65, 0.65, 0.9, 0.9)))
-check(f"movement inside the door zone only: door analysed, shutter not ({plan})", "door" in plan and "shutter" not in plan)
+check(f"movement moves to the door zone: door analysed, shutter sends its settled picture ({plan})",
+      plan.get("door") == "change" and plan.get("shutter") == "settle")
+gate(w, True, t + 16)
+plan = w._plan(frames(t + 12, (0.65, 0.65, 0.9, 0.9)))
+check(f"door still moving: door analysed, shutter nothing more ({plan})", plan.get("door") == "change" and "shutter" not in plan)
 
 # --- SCENE_QUIET_S=0: no gate, no quiet window; still the picture check
 w = windows(quiet_s=0)
 check("SCENE_QUIET_S=0, still picture: nothing", w._plan(frames(t)) == {})
 check("SCENE_QUIET_S=0, picture changes: analysed", w._plan(frames(t, (0.1, 0.1, 0.5, 0.6))) == {None: "change"})
+
+
+# --- settle: once per change burst, also when the gate closes, never with SCENE_SETTLE off
+w = windows()
+gate(w, True, t + 4)
+w._plan(frames(t))
+seq = []
+for k, mv in enumerate([1, 1, 1, 0, 0, 0, 1, 0, 0]):
+    gate(w, bool(mv), t + 8 + 4 * k)
+    seq.append(w._plan(frames(t + 4 + 4 * k, (0.1, 0.1, 0.5, 0.6) if mv else None)).get(None, "-"))
+check(f"change x3, still x3, change, still x2 -> one settle after each burst ({seq})",
+      seq == ["change", "change", "change", "settle", "-", "-", "change", "settle", "-"])
+w.slot, w.last_active_slot = 10, 9
+x = sw.SceneWindow.__new__(sw.SceneWindow)
+x.todo, x.starts, x.zones, x.siglip, x.action, x.start_real = {None: "settle"}, False, {}, [], None, int(t * 1e9)
+check("settled window: never a clip", w._clip_why(x) is None)
 
 
 # --- clip rules
