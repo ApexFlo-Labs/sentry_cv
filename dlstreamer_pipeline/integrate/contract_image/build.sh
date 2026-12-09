@@ -57,6 +57,23 @@ python3 "$B/usecase_patch.py" "$R/integrate"     # use-case gates: fire/plates/f
 python3 "$B/shutdown_patch.py" "$R/integrate"    # clean stop: C on-demand frame threads stopped before the graph goes to NULL
 python3 "$B/live_models_patch.py" "$R/integrate"  # use-case model changes applied live in the camera process (no restart)
 python3 "$B/lazy_pixels_patch.py" "$R/integrate"  # a frame no longer held by the engine costs its pictures, not its events
+python3 "$B/review_fixes_patch.py" "$R/integrate" # whole-pipeline review fixes 2026-12-09 (F2-F26, B2-B9); always last
+# Code the image never runs (review 2026-12-09: nothing imports it; the only dynamic loader, contract_glue.child, starts
+# model_server / handoff_host / event_worker_shm). Left out of the image; the build stops if anything still imports it.
+UNUSED="runtime_supervisor sysmon v8code/pipeline/multi_camera_gst v8code/pipeline/dls_secondary v8code/pipeline/tracking
+        v8code/pipeline/analytics v8code/pipeline/vehicle_crossings v8code/pipeline/ocr_stabilizer v8code/pipeline/motion_gate
+        v8code/pipeline/surface_stream v8code/pipeline/output_sinks"
+for f in $UNUSED; do
+  [ -f "$R/integrate/$f.py" ] || { echo "unused file $f.py not found (her code changed?)"; exit 1; }
+  rm "$R/integrate/$f.py"
+done
+for f in $UNUSED; do  # after all are gone: nothing left may import one (v8code modules by their package path)
+  m=$(basename "$f")
+  case "$f" in v8code/pipeline/*) pat="^\\s*(from|import)\\s+[^#]*pipeline\\.$m\\b|^\\s*from \\.$m import|^\\s*from (pipeline|\\.) import [^#]*\\b$m\\b" ;;
+                *) pat="^\\s*(from|import)\\s+$m\\b" ;; esac
+  if grep -rnE "$pat" "$R/integrate" "$R/group_ingest" --include=*.py; then echo "removed $f.py is still imported (above)"; exit 1; fi
+done
+echo "left out of the image: $(echo $UNUSED | wc -w) unused files"
 mkdir -p "$C/dls/worker-root/services/worker" "$C/dls/runtime"
 cp "$B/worker_root/services/worker/stream_fleet_openvino.py" "$C/dls/worker-root/services/worker/"
 cp -r "$B/runtime/traffic_pilot_runtime" "$B/runtime/image_schema" "$B/dls_entrypoint.py" "$C/dls/runtime/"

@@ -5,9 +5,13 @@
               scope still once every SCENE_QUIET_S; clips only on activity start / scene or action change since the
               last clip / SCENE_CLIP_MAX_GAP_S without one.
   2026-12-08: the first still window after a scope's change is sent once ("settle": the settled picture, no clip).
+  2026-12-09: review fixes S1-S6 (clip reference only once sent, owed start clip, settle after a model error, boxes
+              per window, fresh state for changed zones and restarted streams) and real pressure / settle-off checks.
 python3 tests/test_scene_trigger.py"""
 import os
 import sys
+import threading
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +56,8 @@ def windows(quiet_s=300, scopes=None):
     w.last_sent, w.clip_ref, w.last_clip_real, w.last_clip_info, w.moving = {}, {}, -1e18, "", {}
     w.labels, w.clip_detail = [f"label{i}" for i in range(174)], ""
     w.slot, w.last_active_slot, w.start_pending = 0, -10**9, False
+    w.cv, w.ref_lock, w.start_owed, w.name_ = threading.Condition(), threading.Lock(), False, "cam"
+    w.resettle, w.reader_resets, w.model_resets = set(), set(), set()
     return w
 
 
@@ -155,7 +161,10 @@ w = windows()
 A, B = unit(1, 0.1), unit(0.1, 1)
 x = win({None: "change"}, A, 5, 0.1, slot_start=True, start=t)
 check("activity starts: clip (start)", w._clip_why(x) == "start")
-w._clip_sent(x)
+x.clip_commit = w._clip_refs(x)
+check("S1 clip cut but its window not sent yet: the next window still compares with nothing (clip again)",
+      w._clip_why(win({None: "change"}, A, 5, 0.1, start=t + 4)) == "scene")
+w.commit_clip(x)  # the window went out
 check("same scene, same weak action: no clip", w._clip_why(win({None: "change"}, A, 5, 0.1, start=t + 4)) is None)
 check("same scene, a clear action that was already on the last clip: no clip",
       w._clip_why(win({None: "change"}, A, 5, 0.6, start=t + 8)) is None)
@@ -178,5 +187,143 @@ for k, act in enumerate([0, 1, 1, 1, 0, 1, 0, 0, 0, 1]):  # 0 = nothing / quiet,
         w.last_active_slot = w.slot
 check(f"start = first active window after {sw.CLIP_START_GAP}+ windows without ({starts})",
       starts == [True, False, False, False, True])
+# --- review fixes 2026-12-09
+w = windows()
+w.start_owed = True
+check("S2 an owed start clip goes with the next active window", w._clip_why(win({None: "change"}, A, 5, 0.1, start=t)) == "start")
+check("S2 ...but never with a quiet one", w._clip_why(win({None: "quiet"}, A, 5, 0.1, start=t)) is None)
+
+
+def run_models(w, window, request=None, fail=False):
+    """One pass of the real models thread on one window (no models; clip request stubbed)."""
+    w.stopped = False
+    w.conf.setdefault("clip", True)
+    w.siglip, w.action, w.labels = None, None, [f"label{i}" for i in range(174)]
+    w.stats.update({k: 0 for k in ("ms_clip", "analysed", "ms_window", "clips", "clip_failed") if k not in w.stats})
+    if fail:
+        class Boom:
+            def embed(self, frame):
+                raise RuntimeError("model error")
+        w.siglip, w.conf["siglip_n"] = Boom(), 1
+    w._request_clip = request or (lambda win: None)
+    out = []
+
+    def hand_over(win):
+        out.append(win)
+        w.stopped = True
+    w._hand_over = hand_over
+    w.pending = window
+    w._models()
+    return out[0]
+
+
+def real_window(todo, t0, starts=False, moving=None):
+    x = sw.SceneWindow("cam", frames(t0, moving), int(t0 * 1e9), int((t0 + 4) * 1e9))
+    x.todo, x.starts, x.boxes = todo, starts, {None: None}
+    return x
+
+
+w = windows()
+x = run_models(w, real_window({None: "change"}, t, starts=True))
+check(f"S2 start window, clip request fails: start clip owed ({x.clip_why}, owed {w.start_owed})",
+      x.clip_why == "start" and x.clip is None and w.start_owed)
+x = run_models(w, real_window({None: "change"}, t + 4), request=lambda win: (b"mp4", 0, 1, 2, 2))
+check(f"S2 next active window gets the start clip ({x.clip_why}), owed cleared ({w.start_owed})",
+      x.clip_why == "start" and x.clip is not None and not w.start_owed)
+
+w = windows()
+gate(w, True, t + 4)
+w._plan(frames(t))
+gate(w, True, t + 8)
+w._plan(frames(t + 4, (0.1, 0.1, 0.5, 0.6)))
+gate(w, False, t + 12)
+todo = w._plan(frames(t + 8))
+check("S3 (setup) the still window after the change is the settle", todo == {None: "settle"})
+x = run_models(w, real_window(todo, t + 8), fail=True)
+check(f"S3 model error on the settle window: reported skipped ({x.status})", x.status == "skipped_pressure")
+w2 = windows()
+gate(w2, True, t + 4)
+w2._plan(frames(t))
+gate(w2, True, t + 8)
+w2._plan(frames(t + 4, (0.1, 0.1, 0.5, 0.6)))
+gate(w2, False, t + 12)
+todo = w2._plan(frames(t + 8))
+run_models(w2, real_window(todo, t + 8), fail=True)
+check("S3 settle re-sent after the model error", w2._plan(frames(t + 12)) == {None: "settle"})
+
+w = windows(scopes={None: None, "door": (0.6, 0.6, 0.95, 0.95)})
+gate(w, True, t + 4)
+w._plan(frames(t))
+gate(w, True, t + 8)
+check("S5 (setup) door already had its quiet window: nothing now", "door" not in w._plan(frames(t + 4)))
+w.conf["scopes"] = {None: None, "door": (0.1, 0.1, 0.5, 0.6)}
+w.reset_scopes({"door"})
+w.clip_ref["door"] = (None, 3)
+gate(w, True, t + 12)
+check("S5 door box moved by a revision: the new box gets its first (quiet) window", w._plan(frames(t + 8)).get("door") == "quiet")
+w.pending = None
+run_models(w, real_window({None: "quiet"}, t + 12))
+check("S5 ...and no clip comparison with the old box", "door" not in w.clip_ref)
+
+w = windows()
+w.slot, w.last_active_slot, w.clip_ref[None] = 50, 49, (A, 5)
+w._new_stream()
+check("S6 stream restart: the next active window is a start", w.slot - w.last_active_slot > sw.CLIP_START_GAP)
+run_models(w, real_window({None: "quiet"}, t))
+check("S6 ...and clip references of the old stream are gone", not w.clip_ref)
+
+
+def closer(w, quiet_s=300):
+    w.conf.update({"window_s": 4, "interval_s": 4})
+    w.frames, w.win_start, w.pending, w.done = deque(), None, None, __import__("queue").Queue()
+    w.stats.update({k: 0 for k in ("windows", "frames", "gaps", "skipped_busy")})
+    return w
+
+
+def feed(w, fr):
+    for f in fr:
+        w.frames.append(f)
+        if w.win_start is None:
+            w.win_start = f[0]
+        w._close_windows(f[0])
+
+
+# T1: the real window closer under pressure (models busy): skipped window's start and settle carried over
+w = closer(windows())
+gate(w, True, t + 4)
+feed(w, frames(t, n=21))  # first window (quiet, the models take it)
+w.pending = "busy"
+gate(w, True, t + 8)
+feed(w, frames(t + 4, (0.1, 0.1, 0.5, 0.6), n=21)[1:])  # activity starts while the models are busy
+skipped = w.done.get_nowait()
+check(f"T1 busy models: the start window is reported skipped ({skipped.status}), its start carried ({w.start_pending})",
+      skipped.status == "skipped_pressure" and skipped.starts and w.start_pending)
+w.pending = None
+gate(w, True, t + 12)
+feed(w, frames(t + 8, (0.1, 0.1, 0.5, 0.6), n=21)[1:])
+check("T1 the next active window is the start", w.pending is not None and w.pending.starts and not w.start_pending)
+
+# T1b: a gap in the stream counts as windows without activity (S6)
+w = closer(windows())
+w.last_active_slot = 0
+gate(w, True, t + 4)
+feed(w, frames(t, (0.1, 0.1, 0.5, 0.6), n=21))
+w.last_active_slot, w.pending = w.slot, None  # the models finished the first window
+gate(w, True, t + 64)
+feed(w, frames(t + 60, (0.1, 0.1, 0.5, 0.6), n=21))
+active = [x for x in [w.pending] + list(w.done.queue) if x is not None and "change" in x.todo.values()]
+check(f"S6 a 60 s gap: the first active window after it is a start (slot {w.slot}, starts {[x.starts for x in active]})",
+      len(active) == 1 and (active[0].starts or w.start_pending))
+
+# T2: SCENE_SETTLE=0 really sends no settle
+saved, sw.SETTLE = sw.SETTLE, False
+w = windows()
+gate(w, True, t + 4)
+w._plan(frames(t))
+gate(w, True, t + 8)
+w._plan(frames(t + 4, (0.1, 0.1, 0.5, 0.6)))
+gate(w, False, t + 12)
+check("T2 SCENE_SETTLE=0: no settled window after the change", w._plan(frames(t + 8)) == {})
+sw.SETTLE = saved
 print("FAILED", fails) if fails else print("ALL PASS")
 sys.exit(1 if fails else 0)

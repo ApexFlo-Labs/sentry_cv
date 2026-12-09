@@ -10,6 +10,9 @@
      detector probe (identity vd<n>, after the detector): any box -> stays/becomes active; 6 admitted frames in a row
        with no box and no recent fire/smoke box -> quiet.
      fire probe (fdet<n>, the 2 frames/s fire branch, never gated): a fire/smoke box keeps or makes the camera active.
+     2026-12-09 (review fix F1): a camera whose fire use case is OFF (use-case gate drops its fire frames) does not
+       wait for fire results: before, its detector misses never counted, so the gate never closed (quiet=0 in every
+       run without fire_smoke). cmotion_set_fire gives the gate the camera's fire switch (usecase_gates.py).
    Time is CLOCK_MONOTONIC (T2 used source PTS; those are not running time for tcp:// or rebuilt sources). */
 #define MG_WIN 14
 #define MG_NEED 4
@@ -18,6 +21,7 @@
 typedef struct {
     int tracking, miss, hist[MG_WIN], hn, hpos, lock, fire_hit;
     double last_sweep, fire_at;
+    volatile int *fire_on;  /* the camera's use-case fire switch (NULL: fire always runs) */
     long passed, quiet, motion, sweeps, fire_hits, det_hits;
     long motion_runs;  /* frames that went through gvamotiondetect (side branch; only while quiet) */
 } MGate;
@@ -104,8 +108,9 @@ static int mg_det_probe(void *pad, ProbeInfo *info, void *data) {
     double now = mg_now();
     mg_lock(g);
     g->det_hits += hit;
-    int fire_recent = now - g->fire_at <= 1.0;
-    mg_observe_models(g, hit, fire_recent && g->fire_hit, fire_recent);
+    int fire_off = g->fire_on && !__atomic_load_n(g->fire_on, __ATOMIC_RELAXED);
+    int fire_recent = !fire_off && now - g->fire_at <= 1.0;
+    mg_observe_models(g, hit, fire_recent && g->fire_hit, fire_off || fire_recent);  /* fire off: nothing to wait for */
     mg_unlock(g);
     return PROBE_OK;
 }
@@ -131,6 +136,10 @@ void cmotion_attach(void *g, void *gate_pad, void *det_pad, void *fire_pad, void
     gst_pad_add_probe(gate_pad, PROBE_TYPE_BUFFER, mg_gate_probe, g, 0);
     gst_pad_add_probe(det_pad, PROBE_TYPE_BUFFER, mg_det_probe, g, 0);
     gst_pad_add_probe(fire_pad, PROBE_TYPE_BUFFER, mg_fire_probe, g, 0);
+}
+void cmotion_set_fire(void *gp, volatile int *fire_on) {
+    MGate *g = gp;
+    mg_lock(g); g->fire_on = fire_on; mg_unlock(g);
 }
 void cmotion_reset(void *gp) {  /* a reused idle branch gets a new camera: start active, empty history */
     MGate *g = gp;

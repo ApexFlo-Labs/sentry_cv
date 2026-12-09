@@ -13,7 +13,13 @@
    not retried on every poll; only a changed file is tried again.
 4. A worker that exits on its own (FATAL: stall, repeated camera-process failures, crash) is restarted with the last
    valid revision, backoff 5 s doubling to 300 s (V8's supervisor leaves a dead worker dead until the next revision).
+5. Review fix F4 (2026-12-09): a per-camera revision is reported applied (and becomes the last valid one) only after
+   the engine confirms that every camera took it (<cameras file>.applied.json with the file's sha256). A camera that
+   fails, or no answer in APPLY_CONFIRM_SECONDS (default 60), puts the previous revision back on every camera and
+   reports this one rejected; it is not tried again until the desired state changes.
 """
+import hashlib
+import json
 import logging
 import os
 import shutil
@@ -26,6 +32,7 @@ from traffic_pilot_runtime import solution_image_entrypoint as supervisor
 
 log = logging.getLogger("sentinel_solution_supervisor")
 STOP_SECONDS = float(os.getenv("WORKER_STOP_SECONDS", "30"))
+CONFIRM_SECONDS = float(os.getenv("APPLY_CONFIRM_SECONDS", "60"))
 WorkerSupervisor = supervisor.WorkerSupervisor
 _start = WorkerSupervisor.start_or_replace
 
@@ -41,23 +48,70 @@ def _can_apply_per_camera(self, desired):
 _original_hot_reload = supervisor.DesiredStateReloader._apply_hot_reload
 
 
+def _write_whole(path, data):
+    """Replace the file in one step, so the engine never reads half a file."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _confirmation(files, sha, timeout):
+    """The engine's answer for this cameras file (sha256), from <file>.applied.json next to the file it watches."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for f in files:
+            try:
+                answer = json.loads(f.with_name(f.name + ".applied.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if answer.get("sha") == sha:
+                return answer
+        time.sleep(0.5)
+    return None
+
+
 def _apply_per_camera(self, desired, plan):
-    _original_hot_reload(self, desired, plan)
     with _APPLY:  # a later worker restart (crash) uses this revision, not the one the worker started with
         sup = self.supervisor
-        last = getattr(sup, "_last_good", None)
-        if last is not None:
-            # A worker restarted after a crash watches cameras.active.json (others watch cameras.generated.json,
-            # which V8's adapter already rewrote): replace it whole, so the engine never reads half a file.
-            generated = Path(self.args.generated_dir) / "cameras.generated.json"
-            active = generated.with_name("cameras.active.json")
-            shutil.copyfile(generated, active.with_suffix(".json.tmp"))
-            os.replace(active.with_suffix(".json.tmp"), active)
+        generated = Path(self.args.generated_dir) / "cameras.generated.json"
+        active = generated.with_name("cameras.active.json")  # the last valid revision (a crash-restarted worker watches it)
+        new = generated.read_bytes()
+        good = active.read_bytes() if active.exists() else None
+        if good is not None:
+            _write_whole(active, new)
+        answer = _confirmation((generated, active), hashlib.sha256(new).hexdigest(), CONFIRM_SECONDS)
+        if answer is None or not answer.get("ok"):
+            why = (f"no confirmation from the engine in {CONFIRM_SECONDS:g} s" if answer is None else
+                   f"cameras failed: {answer.get('failed')}, no answer: {answer.get('no_answer')}")
+            sup._failed_hash = desired.content_hash
+            if good is not None:  # every camera back on the last valid revision
+                _write_whole(generated, good)
+                _write_whole(active, good)
+            log.error("revision not applied by every camera; previous revision restored",
+                      extra={"event": "desired_state_apply_failed", "revision": desired.revision, "reason": why})
+            raise RuntimeError(f"revision {desired.revision} not applied: {why}; the previous revision stays")
+        _original_hot_reload(self, desired, plan)
+        if good is not None:
             sup._last_good = (desired, plan, active)
             sup._failed_hash = None
         sup.expected_camera_ids = tuple(c.camera_id for c in desired.cameras)  # startup admission: current cameras
-    log.info("revision applied per camera by the running worker",
+    log.info("revision applied per camera by the running worker (confirmed by every camera)",
              extra={"event": "desired_state_applied_per_camera", "revision": desired.revision})
+
+
+_original_write_worker_config = supervisor.write_worker_config
+
+
+def _write_worker_config(desired, path):
+    """A revision that already failed is not written again on every poll (the engine would apply it again)."""
+    sup = getattr(supervisor, "_live_supervisor", None)
+    if sup is not None and getattr(sup, "_failed_hash", None) == desired.content_hash and \
+            getattr(sup, "_last_good", None) is not None:
+        raise RuntimeError(f"revision {desired.revision} already failed; keeping the last valid revision")
+    return _original_write_worker_config(desired, path)
+
+
+supervisor.write_worker_config = _write_worker_config
 
 
 supervisor.DesiredStateReloader._can_hot_reload = _can_apply_per_camera
@@ -152,6 +206,7 @@ _original_supervisor_init = WorkerSupervisor.__init__
 
 def _init(self, *a, **k):
     _original_supervisor_init(self, *a, **k)
+    supervisor._live_supervisor = self  # for _write_worker_config
     self._watch_stop = threading.Event()
     threading.Thread(target=_restart_dead_workers, args=(self, self._watch_stop), daemon=True,
                      name="worker-restarter").start()

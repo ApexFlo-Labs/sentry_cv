@@ -48,6 +48,11 @@ def _ptr(cam, step):
     return ctypes.cast(ctypes.byref(flags(cam), STEPS.index(step) * ctypes.sizeof(ctypes.c_int)), ctypes.c_void_p)
 
 
+def fire_flag(cam):
+    """The camera's fire switch (int in cam["ugates"], kept alive by cam) for the motion gate (review fix F1)."""
+    return _ptr(cam, "fire")
+
+
 def attach_source(cg, cam):
     """After a camera source bin is built: gates at the head of its fire branch and its scene tap (if present)."""
     if not ENABLED:

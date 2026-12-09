@@ -373,7 +373,7 @@ class Ring:
 class SceneWindow:
     """One analysed time window: the source of truth for its embeddings, action scores and clip."""
     __slots__ = ("window_id", "camera", "start_pts", "end_pts", "start_real", "end_real", "frames", "siglip", "ms",
-                 "action", "action_pts", "status", "clip", "zones", "todo", "starts", "clip_why")
+                 "action", "action_pts", "status", "clip", "zones", "todo", "starts", "clip_why", "boxes", "clip_commit")
 
     def __init__(self, camera, frames, start_pts, end_pts):
         self.window_id = str(uuid.uuid4())
@@ -391,6 +391,8 @@ class SceneWindow:
         self.todo = {None: "every"}              # scope (None = full frame, else zone id) -> why it is analysed
         self.starts = False                      # first active window after a quiet time (activity starts)
         self.clip_why = None                     # why this window carries a clip (start/scene/action/long/every)
+        self.boxes = {None: None}                # scope -> box when the window was planned (review fix S4)
+        self.clip_commit = None                  # (scope -> (vector, top action), wall time): applied once sent (S1)
 
 
 def pick(n, k):
@@ -509,6 +511,12 @@ class Windows(threading.Thread):
         self.quiet_total = None          # the gate's quiet-frame count last seen
         self.quiet_rise_real = 0.0       # wall time (s) that count last rose (= the gate was quiet)
         self.done = queue.Queue(maxsize=64)  # finished windows -> the camera's main loop (the only thread using her V8 code)
+        # review fixes 2026-12-09 (S1-S6); hand-overs between threads under self.cv, clip references under ref_lock
+        self.ref_lock = threading.Lock()  # clip_ref / last_clip_real: read by the models thread, set by the main loop
+        self.start_owed = False           # models thread: an activity start whose clip could not be made yet (S2)
+        self.resettle = set()             # scopes whose settled window was lost to a model error: send it again (S3)
+        self.reader_resets = set()        # scopes changed by a revision / stream restart: fresh quiet+settle state (S5/S6)
+        self.model_resets = set()         # the same for the clip references ("*" = all scopes)
         self.last_top = ""
         self.models = threading.Thread(target=self._models, name=f"scene-models-{name}", daemon=True)
 
@@ -526,6 +534,7 @@ class Windows(threading.Thread):
                 if self.frames and pts < self.frames[-1][0]:  # camera source rebuilt: timestamps restart
                     self.frames.clear()
                     self.win_start = None
+                    self._new_stream()
                 self.frames.append((pts, t_real, frame))
                 if self.win_start is None:
                     self.win_start = pts
@@ -556,12 +565,13 @@ class Windows(threading.Thread):
             end = self.win_start + span
             frames = [f for f in self.frames if self.win_start <= f[0] < end]
             self.slot += 1
-            todo = self._plan(frames) if frames else None  # {} = nothing to analyse (counted in _plan)
+            boxes = dict(self.conf.get("scopes") or {None: None})  # S4: the boxes this window is checked and analysed on
+            todo = self._plan(frames, boxes) if frames else None  # {} = nothing to analyse (counted in _plan)
             if not frames:
                 self.stats["gaps"] += 1
             elif todo:
                 window = SceneWindow(self.name_, frames, self.win_start, end)
-                window.todo = todo
+                window.todo, window.boxes = todo, boxes
                 active = any(why not in PASSIVE for why in todo.values())  # analysed because of motion + picture change
                 if active:
                     window.starts = self.slot - self.last_active_slot > CLIP_START_GAP or self.start_pending
@@ -584,6 +594,8 @@ class Windows(threading.Thread):
                         self.cv.notify()
             self.win_start += int(self.conf["interval_s"] * 1e9)  # next window: management's interval (>= window length)
             if newest_pts - self.win_start > 2 * span:  # long gap in the stream: restart at the newest frame
+                # review fix S6: the gap counts as windows without activity (the next active window is a start)
+                self.slot += max(0, (newest_pts - self.win_start) // int(self.conf["interval_s"] * 1e9))
                 self.win_start = newest_pts
 
     def gate_seen(self, quiet_total, now=None):
@@ -598,7 +610,22 @@ class Windows(threading.Thread):
                 return
         self.active_real = now  # a float: the window thread reads it, no lock needed
 
-    def _plan(self, frames):
+    def _new_stream(self):
+        """review fix S6 (reader thread): the camera's stream restarted - activity, settle and clip comparisons start
+        over (the next active window is a start with its clip)."""
+        self.last_active_slot = -10**9
+        self.moving.clear()
+        with self.cv:
+            self.model_resets.add("*")
+
+    def reset_scopes(self, zones):
+        """review fix S5 (camera main loop, revision): scopes added, removed or with a new box start fresh - their first
+        window goes as a quiet one, no settle from the old box, no clip comparison with the old box."""
+        with self.cv:
+            self.reader_resets |= set(zones)
+            self.model_resets |= set(zones)
+
+    def _plan(self, frames, boxes=None):
         """Which scopes this window analyses and sends (user decisions 2026-12-04 / 2026-12-07), scope -> why:
           check 1, the camera MOTION GATE: open during the window (or < 1 s before it);
           check 2, the PICTURE CHANGE of the scope (full frame, or only inside the zone box): change_fraction >= CHANGE_AREA;
@@ -606,11 +633,19 @@ class Windows(threading.Thread):
           settled picture). Otherwise the scope still goes once every quiet_s (its own clock) -> "quiet".
         SCENE_QUIET_S=0: the gate is not asked and there is no quiet window. SCENE_CHANGE=0: no picture check (gate only,
         as before 2026-12-07). Returns {} when nothing goes (counted)."""
+        with self.cv:  # hand-overs from the other threads (S3, S5, S6)
+            resets, self.reader_resets = self.reader_resets, set()
+            resettle, self.resettle = self.resettle, set()
+        for zone in resets:
+            self.last_sent.pop(zone, None)
+            self.moving.pop(zone, None)
+        for zone in resettle:
+            self.moving[zone] = True
         start_real = frames[0][1] / 1e9
         quiet_s = self.conf.get("quiet_s") or 0
         gate_open = quiet_s <= 0 or self.active_real >= start_real - 1.0
         out = {}
-        for zone, box in (self.conf.get("scopes") or {None: None}).items():
+        for zone, box in (boxes if boxes is not None else (self.conf.get("scopes") or {None: None})).items():
             if gate_open:
                 if not CHANGE:
                     out[zone] = "gate"
@@ -646,8 +681,14 @@ class Windows(threading.Thread):
             if window is None:
                 return
             t0 = time.perf_counter()
+            with self.cv:
+                resets, self.model_resets = self.model_resets, set()
+            if resets:  # S5/S6: no clip comparison with an old box / an old stream
+                with self.ref_lock:
+                    for zone in (list(self.clip_ref) if "*" in resets else resets):
+                        self.clip_ref.pop(zone, None)
             try:
-                for zone, box in (self.conf.get("scopes") or {None: None}).items():
+                for zone, box in window.boxes.items():  # S4: the boxes the window was planned on
                     if zone not in window.todo:
                         continue  # this scope's picture did not change (and its quiet window is not due)
                     r = {"box": box, "siglip": [], "action": None, "action_pts": []}
@@ -675,21 +716,29 @@ class Windows(threading.Thread):
                     else:
                         window.zones[zone] = r
                 if self.conf["clip"]:
-                    window.clip_why = self._clip_why(window)
+                    with self.ref_lock:
+                        window.clip_why = self._clip_why(window)
                     if window.clip_why:
                         t = time.perf_counter()
                         window.clip = self._request_clip(window)
                         self.stats["ms_clip"] += (time.perf_counter() - t) * 1000
                         if window.clip is not None:
-                            self._clip_sent(window)
+                            self.start_owed = False
+                            window.clip_commit = self._clip_refs(window)  # S1: applied when the window is sent
                             print(f"{time.strftime('%T')} {self.name_}: scene clip ({window.clip_why}: "
                                   f"{self.clip_detail})", flush=True)
+                        elif window.clip_why == "start":
+                            self.start_owed = True  # S2: the start clip is still owed (next active window)
                     else:
                         self.stats["clip_none"] += 1  # the window sends one picture instead (its events, as before)
                 self.stats["analysed"] += 1
             except Exception as exc:  # noqa: BLE001
                 print(f"{time.strftime('%T')} {self.name_}: scene window error: {type(exc).__name__}: {exc}", flush=True)
                 window.status = "skipped_pressure"  # not analysed: reported as such, never as an empty result
+                window.clip, window.clip_commit = None, None
+                self.start_owed = self.start_owed or window.starts  # S2
+                with self.cv:  # S3: its settled picture was not analysed - the next window sends it
+                    self.resettle.update(z for z, why in window.todo.items() if why == "settle")
             self.stats["ms_window"] += (time.perf_counter() - t0) * 1000
             self._hand_over(window)
             with self.cv:
@@ -726,9 +775,9 @@ class Windows(threading.Thread):
         changed = [z for z, why in window.todo.items() if why not in PASSIVE]
         if not changed:
             return None
-        if window.starts:
+        if window.starts or self.start_owed:
             self.stats["clip_start"] += 1
-            self.clip_detail = "activity starts"
+            self.clip_detail = "activity starts" if window.starts else "activity start (its clip could not be made then)"
             return "start"
         results = self._scope_results(window)
         notes = []
@@ -763,11 +812,19 @@ class Windows(threading.Thread):
     def _label(self, i):
         return "-" if i is None else (self.labels[i] if i < len(self.labels) else str(i))
 
-    def _clip_sent(self, window):
-        """The clip went out: each analysed scope's picture/action now is what the next windows are compared with."""
-        for zone, (vec, top, _) in self._scope_results(window).items():
-            self.clip_ref[zone] = (vec, top)
-        self.last_clip_real = window.start_real / 1e9
+    def _clip_refs(self, window):
+        """Models thread: what the next windows are compared with once this window's clip went out."""
+        return {zone: (vec, top) for zone, (vec, top, _) in self._scope_results(window).items()}, window.start_real / 1e9
+
+    def commit_clip(self, window):
+        """review fix S1 (camera main loop): only a clip that was handed to delivery becomes the comparison reference
+        (before: set when the clip was cut, so a lost window suppressed clips for up to SCENE_CLIP_MAX_GAP_S)."""
+        if window.clip_commit is None:
+            return
+        refs, when = window.clip_commit
+        with self.ref_lock:
+            self.clip_ref.update(refs)
+            self.last_clip_real = when
 
     def _request_clip(self, window):
         """Ask the engine for the window's clip (its own compressed video, remuxed); None if it cannot be made."""
@@ -817,6 +874,7 @@ def emit(worker, v8, utc, quiet_total=None):
             sent = _emit_window(v8, window, utc)
             if sent:
                 worker.stats["sent" if window.status == "analysed" else "sent_skipped"] += sent
+                worker.commit_clip(window)  # S1
         except Exception as exc:  # noqa: BLE001
             worker.stats["send_errors"] += 1
             if worker.stats["send_errors"] <= 5:
@@ -832,7 +890,7 @@ def _emit_window(v8, w, utc):
     p0, r0 = w.frames[0][0], w.frames[0][1] / 1e9
     real = lambda pts: r0 + (pts - p0) / 1e9  # noqa: E731  stream time -> wall clock (same camera timeline)
     t_start, t_end = real(w.start_pts), real(w.end_pts)
-    fid = lambda pts: f"{v8.camera_id}:scene:{pts // 1000000}"  # noqa: E731  stream time in ms
+    fid = lambda pts: f"{v8.frame_base}:scene:{pts // 1000000}"  # noqa: E731  stream time in ms (F26: bounded id)
     mid_pts, _, mid_frame = w.frames[len(w.frames) // 2]
     sent = 0
     targets = [(b, z) for b in bindings for z in (b.get("geometry_ids") or [] if b["scope"] == "geometry" else [None])]
@@ -916,6 +974,8 @@ def reconfigure(worker, name, paths, bindings, zones=None):
         return start_worker(name, paths, bindings, zones)
     new = settings(bindings, zones)
     if any(new[k] != worker.conf.get(k) for k in ("interval_s", "scopes", "quiet_s")):
+        old = worker.conf.get("scopes") or {}
+        worker.reset_scopes({z for z in set(old) | set(new["scopes"]) if old.get(z) != new["scopes"].get(z)})  # S5
         worker.conf = new
         print(f"{time.strftime('%T')} {name}: scene windows: a window every {new['interval_s']:g} s ({new['from']}), "
               f"on {_scope_text(new)}; {_trigger_text(new)}", flush=True)

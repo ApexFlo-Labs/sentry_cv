@@ -80,6 +80,7 @@ if len(sys.argv) > 3:
     v8 = V8EventPipeline.__new__(V8EventPipeline)
     v8.config = {"deployment_id": "selftest", "config_revision": 1}
     v8.camera_id, v8.session_id, v8.telemetry, v8.store = "cam01", str(uuid.uuid4()), None, Store()
+    v8.frame_base = v8.camera_id  # set by V8EventPipeline.__init__ (review_fixes_patch.py F26)
     v8.bindings = [{"app": "scene_search", "scope": "full_frame", "use_case_id": "scene-1"}]
     now = time.time_ns()
     frames = [(i * 200_000_000, now + i * 200_000_000, np.full((H, W, 3), i * 10, dtype=np.uint8)) for i in range(20)]

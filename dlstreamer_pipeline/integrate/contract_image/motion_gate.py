@@ -16,6 +16,8 @@ MOTION_GATE=0 turns it off (every frame to the detector, as before).
 import ctypes
 import os
 
+import usecase_gates
+
 ENABLED = os.getenv("MOTION_GATE", "1") != "0"
 QUIET_SLOT = 100  # int64 slot (16..79 are her frame-request slots) in each camera's shared-memory header: quiet frames so far (engine -> event process)
 # Motion detection only while the camera is quiet (2026-11-25): gvamotiondetect on a side branch; its C probe drops
@@ -44,6 +46,7 @@ def attach(pipeline, cam, cg):
     cg.cmotion_attach.argtypes = [ctypes.c_void_p] * 6
     cg.cmotion_reset.argtypes = [ctypes.c_void_p]
     cg.cmotion_stats.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    cg.cmotion_set_fire.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     gate = cam.get("motion")
     if gate is None:
         n = cam["n"]
@@ -53,6 +56,8 @@ def attach(pipeline, cam, cg):
                           _pad(pipeline, f"fdet{n}", "src"), _pad(pipeline, f"mot{n}", "sink"), _pad(pipeline, f"mot{n}", "src"))
     else:
         cg.cmotion_reset(gate)
+    if usecase_gates.ENABLED:  # review fix F1: fire use case off -> the gate does not wait for fire results
+        cg.cmotion_set_fire(gate, usecase_gates.fire_flag(cam))
     cam["motion_quiet_base"] = stats(cam)["quiet"]
     return gate
 
