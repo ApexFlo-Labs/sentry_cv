@@ -13,6 +13,7 @@ secrets, delivery-agent socket (sentry_cv's capture agent, schema-validating).
 Usage: contract_tests.py <image> <desired_state.json from a probe run (2 cameras)> <fixture.mp4> <outdir>
 """
 import json
+import re
 import os
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from pathlib import Path
 
 IMAGE, BASE_STATE, FIXTURE, OUT = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
 REPO = Path.home() / "Documents/sentry_cv"
+SCHEMAS = Path(__file__).resolve().parents[1] / "runtime/image_schema"  # the image's own contract (2026-12-09; was sentry_cv/newdetails)
 PORT, GOOD, DEAD = 18491, 19811, 19812
 NAME = "dlsint-contract-tests"
 results = []
@@ -119,7 +121,7 @@ def main():
                                    "--fixture", FIXTURE, "--port", str(GOOD)],
                                   stdout=open(OUT / "source-good.log", "wb"), stderr=subprocess.STDOUT))
     procs.append(subprocess.Popen(["python3", str(REPO / "scripts/isolated_validation/v8_capture_agent.py"),
-                                   "--socket", str(OUT / "delivery/agent.sock"), "--schemas", str(REPO / "newdetails/sentry-v8"),
+                                   "--socket", str(OUT / "delivery/agent.sock"), "--schemas", str(SCHEMAS),
                                    "--log", str(OUT / "packages.jsonl"), "--status", str(OUT / "agent-status.json")],
                                   stdout=open(OUT / "agent.log", "wb"), stderr=subprocess.STDOUT))
     time.sleep(3)
@@ -234,13 +236,10 @@ def main():
         before = container_log()
         n_restart0, n_fatal0, n_ready0 = before.count("restarting it"), before.count("FATAL"), before.count("event process ready")
         n_before = {c: sum(1 for p in packages() if p.get("camera_id") == c) for c in cams}
-        r = podman("exec", NAME, "python3", "-c",
-                   "import glob,re\nfor d in glob.glob('/proc/[0-9]*'):\n try:\n  m=open(d+'/maps').read()\n except OSError: continue\n"
-                   " rings=set(re.findall(r'psm_[0-9a-f]+', m))\n if len(rings)==1: print(d[6:])")
-        candidates = r.stdout.split()  # event processes map exactly one camera ring; the engine maps all of them
-        killed = None
-        if candidates:
-            killed = candidates[0]
+        # the camera's event process logs its pid when ready (2026-12-09: since scene windows an event process maps two
+        # rings - camera + scene - so "maps exactly one ring" found nothing to kill)
+        pids = re.findall(rf"{re.escape(cams[0])}: event process ready \(pid (\d+)", before)
+        killed = pids[-1] if pids else None
         if killed:
             podman("exec", NAME, "kill", "-9", killed)
         time.sleep(60)

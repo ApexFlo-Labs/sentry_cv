@@ -79,8 +79,13 @@ def _apply_per_camera(self, desired, plan):
         good = active.read_bytes() if active.exists() else None
         if good is not None:
             _write_whole(active, new)
+        with self.state.lock:  # readiness lists the cameras the engine runs now (a removed one is gone at once);
+            old_plan = self.state.plan  # the revision itself is reported only after every camera confirmed it
+            self.state.plan = plan.to_dict()
         answer = _confirmation((generated, active), hashlib.sha256(new).hexdigest(), CONFIRM_SECONDS)
         if answer is None or not answer.get("ok"):
+            with self.state.lock:
+                self.state.plan = old_plan
             why = (f"no confirmation from the engine in {CONFIRM_SECONDS:g} s" if answer is None else
                    f"cameras failed: {answer.get('failed')}, no answer: {answer.get('no_answer')}")
             sup._failed_hash = desired.content_hash

@@ -11,6 +11,7 @@ from pathlib import Path
 IMAGE, BASE, FIXTURE, OUT = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
 SECONDS = int(sys.argv[5]) if len(sys.argv) > 5 else 360
 REPO, HERE = Path.home() / "Documents/sentry_cv", Path(__file__).resolve().parent
+SCHEMAS = HERE.parent / "runtime/image_schema"  # the image's own contract (2026-12-09; was sentry_cv/newdetails)
 PORT, SRC, NAME = 18494, (19841, 19842), "dlsint-face-collect"
 for d in ("config", "secrets", "delivery"):
     (OUT / d).mkdir(parents=True, exist_ok=True)
@@ -23,7 +24,7 @@ for cam, port in zip([c["camera_id"] for c in state["cameras"]], SRC):
     procs.append(subprocess.Popen(["python3", str(REPO / "scripts/isolated_validation/reconnecting_replay.py"), "--fixture", FIXTURE,
                                    "--port", str(port)], stdout=open(OUT / f"source-{port}.log", "wb"), stderr=subprocess.STDOUT))
 procs.append(subprocess.Popen(["python3", str(HERE / "fault_agent.py"), "--socket", str(OUT / "delivery/agent.sock"),
-                               "--schemas", str(REPO / "newdetails/sentry-v8"), "--log", str(OUT / "packages.jsonl"),
+                               "--schemas", str(SCHEMAS), "--log", str(OUT / "packages.jsonl"),
                                "--status", str(OUT / "agent-status.json"), "--mode-file", str(OUT / "agent-mode"),
                                "--attempts", str(OUT / "attempts.jsonl"), "--save-faces", str(OUT / "faces")],
                               stdout=open(OUT / "agent.log", "wb"), stderr=subprocess.STDOUT))

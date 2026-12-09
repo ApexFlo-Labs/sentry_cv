@@ -22,6 +22,7 @@ from pathlib import Path
 
 IMAGE, BASE_STATE, FIXTURE, OUT = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
 REPO = Path.home() / "Documents/sentry_cv"
+SCHEMAS = Path(__file__).resolve().parents[1] / "runtime/image_schema"  # the image's own contract (2026-12-09; was sentry_cv/newdetails)
 HERE = Path(__file__).resolve().parent
 PORT, SRC = 18493, (19831, 19832)
 NAME = "dlsint-delivery-faults"
@@ -69,7 +70,7 @@ def main():
                                        "--fixture", FIXTURE, "--port", str(port)],
                                       stdout=open(OUT / f"source-{port}.log", "wb"), stderr=subprocess.STDOUT))
     procs.append(subprocess.Popen(["python3", str(HERE / "fault_agent.py"), "--socket", str(OUT / "delivery/agent.sock"),
-                                   "--schemas", str(REPO / "newdetails/sentry-v8"), "--log", str(OUT / "packages.jsonl"),
+                                   "--schemas", str(SCHEMAS), "--log", str(OUT / "packages.jsonl"),
                                    "--status", str(OUT / "agent-status.json"), "--mode-file", str(mode),
                                    "--attempts", str(OUT / "attempts.jsonl")],
                                   stdout=open(OUT / "agent.log", "wb"), stderr=subprocess.STDOUT))

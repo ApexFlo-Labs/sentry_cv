@@ -19,6 +19,7 @@ from pathlib import Path
 
 IMAGE, BASE, FIXTURE, OUT = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
 REPO, HERE = Path.home() / "Documents/sentry_cv", Path(__file__).resolve().parent
+SCHEMAS = HERE.parent / "runtime/image_schema"  # the image's own contract (2026-12-09; was sentry_cv/newdetails)
 MTX = Path.home() / "rtsp-fallback/mediamtx"
 PORT, NAME = 18495, "dlsint-camera-types"
 RTSP, RTSPS, HTTP, TCP, HTTPS = 18655, 18656, 19851, 19852, 19853
@@ -150,7 +151,7 @@ paths:
                                             FIXTURE, "--port", str(TCP)], stdout=open(OUT / "tcp.log", "ab"), stderr=subprocess.STDOUT)
         elif name == "agent":
             procs[name] = subprocess.Popen(["python3", str(HERE / "fault_agent.py"), "--socket", str(OUT / "delivery/agent.sock"),
-                                            "--schemas", str(REPO / "newdetails/sentry-v8"), "--log", str(OUT / "packages.jsonl"),
+                                            "--schemas", str(SCHEMAS), "--log", str(OUT / "packages.jsonl"),
                                             "--status", str(OUT / "agent-status.json"), "--mode-file", str(OUT / "agent-mode"),
                                             "--attempts", str(OUT / "attempts.jsonl"), "--observations", str(OUT / "observations.jsonl")],
                                            stdout=open(OUT / "agent.log", "ab"), stderr=subprocess.STDOUT)

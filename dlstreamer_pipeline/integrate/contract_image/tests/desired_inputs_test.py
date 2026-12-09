@@ -20,6 +20,7 @@ from pathlib import Path
 
 IMAGE, BASE_STATE, FIXTURE, OUT = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
 REPO = Path.home() / "Documents/sentry_cv"
+SCHEMAS = Path(__file__).resolve().parents[1] / "runtime/image_schema"  # the image's own contract (2026-12-09; was sentry_cv/newdetails)
 PORT, SRC = 18492, (19821, 19822)
 NAME = "dlsint-desired-inputs"
 WINDOW = 120  # seconds observed per revision after it is applied
@@ -157,7 +158,7 @@ def main():
                                        "--fixture", FIXTURE, "--port", str(port)],
                                       stdout=open(OUT / f"source-{port}.log", "wb"), stderr=subprocess.STDOUT))
     procs.append(subprocess.Popen(["python3", str(REPO / "scripts/isolated_validation/v8_capture_agent.py"),
-                                   "--socket", str(OUT / "delivery/agent.sock"), "--schemas", str(REPO / "newdetails/sentry-v8"),
+                                   "--socket", str(OUT / "delivery/agent.sock"), "--schemas", str(SCHEMAS),
                                    "--log", str(OUT / "packages.jsonl"), "--status", str(OUT / "agent-status.json")],
                                   stdout=open(OUT / "agent.log", "wb"), stderr=subprocess.STDOUT))
     plan = [(1, 2, ""), (2, 30, ""), (3, 60, ""), (4, 2, "-zones")]

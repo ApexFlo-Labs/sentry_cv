@@ -38,12 +38,21 @@ class FaultHandler(socketserver.StreamRequestHandler):
     observations = None
 
     def handle(self):
+        # D3 counts requests the CV still has open (2026-12-09): a request stops counting when its reply starts (the client
+        # may send the next one as soon as it reads it) or, for "hang", when the client's 30 s timeout has passed (it has
+        # given up and retries). Before, both were still counted, so 4 real + 4 abandoned requests read as 8.
+        self._released = False
         with LOCK:
             ACTIVE[0] += 1
             active = ACTIVE[0]
         try:
             self._handle(active)
         finally:
+            self._release()
+
+    def _release(self):
+        if not self._released:
+            self._released = True
             with LOCK:
                 ACTIVE[0] -= 1
 
@@ -85,7 +94,9 @@ class FaultHandler(socketserver.StreamRequestHandler):
         elif mode == "hang":
             record["status"] = "hang"
             self._log(record)
-            time.sleep(40)
+            time.sleep(30)  # the client's timeout: it has given up on this request now
+            self._release()
+            time.sleep(10)
             return
         else:
             try:
@@ -128,6 +139,7 @@ class FaultHandler(socketserver.StreamRequestHandler):
         reason = {200: "OK", 201: "Created", 400: "Bad Request", 404: "Not Found", 409: "Conflict",
                   429: "Too Many Requests", 503: "Service Unavailable"}.get(status, "Error")
         body = canonical(payload)
+        self._release()
         try:
             self.wfile.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n"
                              f"Connection: close\r\n\r\n".encode() + body)
