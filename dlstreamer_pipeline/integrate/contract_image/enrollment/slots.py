@@ -107,6 +107,7 @@ class Candidate:
     quality: dict = field(default_factory=dict)
     score: float = 0.0
     frame_pts: int = 0
+    bbox_norm: "tuple | None" = None  # source face box (x1, y1, x2, y2) in 0..1; required for the package
 
 
 def _cos(a, b):
