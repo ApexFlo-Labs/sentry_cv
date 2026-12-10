@@ -7,9 +7,13 @@ The mode is read from --mode-file on every request:
   429    {"code":"outbox_full","retryable":true}
   503    {"code":"durability_unavailable","retryable":true}
   hang   read the request, then send nothing for 40 s (client timeout is 30 s), then close
+  live_down  the enrollment live routes answer 503 {"lane":"down"}; packages follow the ok path
+The enrollment live lane (/v1/enrollment/sessions/<id>/messages and /commands) records every received message to --live-log
+(pictures replaced by byte size and sha256) and queues commands from --live-script rules; it never touches package state.
 Every attempt is logged to --attempts (package_id, manifest/evidence hashes, mode, concurrency).
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -17,19 +21,26 @@ import socketserver
 import sys
 import threading
 import time
+import uuid
+from urllib.parse import parse_qs, unquote, urlsplit
 from email.policy import default as email_policy
 from email.parser import BytesParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / "Documents/sentry_cv/scripts/isolated_validation"))
-from v8_capture_agent import Store, canonical  # noqa: E402
+from v8_capture_agent import canonical  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "enrollment"))
+from enrollment_store import EnrollmentStore  # noqa: E402
+from jsonschema import Draft202012Validator, FormatChecker  # noqa: E402
 
 LOCK = threading.Lock()
 ACTIVE = [0]
 
 
 class FaultHandler(socketserver.StreamRequestHandler):
-    store: Store
+    store: EnrollmentStore
+    live = None
     mode_file: Path
     attempts: Path
     save_faces = None
@@ -65,6 +76,11 @@ class FaultHandler(socketserver.StreamRequestHandler):
                 break
             k, v = line.decode("latin-1").split(":", 1)
             headers[k.lower()] = v.strip()
+        if len(request) > 1 and request[1].startswith("/v1/enrollment/sessions/"):
+            self._release()  # live long polls must not count as open package requests (D3)
+            body = self.rfile.read(int(headers.get("content-length", 0)))
+            self._live(request[0], request[1], body)
+            return
         if request[:2] != ["POST", "/v1/packages"]:
             self._send(404, {"error": {"code": "not_found", "message": "not found", "retryable": False}})
             return
@@ -131,13 +147,45 @@ class FaultHandler(socketserver.StreamRequestHandler):
                 (d / (ev["metadata"]["evidence_id"] + ".json")).write_text(json.dumps(ev["metadata"]))
         self._send(status, payload)
 
+    def _live(self, method, target, body):
+        try:
+            mode = self.mode_file.read_text().strip()
+        except OSError:
+            mode = "ok"
+        url = urlsplit(target)
+        parts = url.path.split("/")  # "", v1, enrollment, sessions, <id>, messages|commands
+        if mode == "live_down" and len(parts) == 6:
+            self._send(503, {"lane": "down", "error": {"code": "live_lane_down", "message": "live lane down", "retryable": True}})
+        elif self.live is None or len(parts) != 6:
+            self._send(404, {"error": {"code": "not_found", "message": "not found", "retryable": False}})
+        elif method == "POST" and parts[5] == "messages":
+            try:
+                messages = json.loads(body)
+            except ValueError:
+                messages = None
+            if not isinstance(messages, list):
+                self._send(400, {"lane": "up", "error": {"code": "invalid_body", "message": "expected a JSON list",
+                                                         "retryable": False}})
+                return
+            self.live.receive(unquote(parts[4]), messages)
+            self._send(202, {"lane": "up"})
+        elif method == "GET" and parts[5] == "commands":
+            q = parse_qs(url.query)
+            try:
+                after, wait = int(q.get("after", ["-1"])[0]), min(float(q.get("wait", ["0"])[0]), 60)
+            except ValueError:
+                after, wait = -1, 0
+            self._send(200, {"lane": "up", "commands": self.live.commands(unquote(parts[4]), after, wait)})
+        else:
+            self._send(404, {"error": {"code": "not_found", "message": "not found", "retryable": False}})
+
     def _log(self, record):
         with LOCK, self.attempts.open("a") as f:
             f.write(json.dumps(record) + "\n")
 
     def _send(self, status, payload):
         reason = {200: "OK", 201: "Created", 400: "Bad Request", 404: "Not Found", 409: "Conflict",
-                  429: "Too Many Requests", 503: "Service Unavailable"}.get(status, "Error")
+                  202: "Accepted", 429: "Too Many Requests", 503: "Service Unavailable"}.get(status, "Error")
         body = canonical(payload)
         self._release()
         try:
@@ -145,6 +193,98 @@ class FaultHandler(socketserver.StreamRequestHandler):
                              f"Connection: close\r\n\r\n".encode() + body)
         except OSError:
             pass
+
+
+def can_finish(slots):
+    """Finishing is allowed with at least 6 approved slots, one of them front."""
+    approved = [x.get("slot") for x in slots if isinstance(x, dict) and x.get("state") == "approved"]
+    return len(approved) >= 6 and "front" in approved
+
+
+class LiveLane:
+    """Enrollment live lane stand-in: records messages, queues scripted commands per session."""
+
+    def __init__(self, schema_path, log_path, script):
+        self.validator = Draft202012Validator(json.loads(schema_path.read_text()), format_checker=FormatChecker())
+        self.log_path = log_path
+        self.script = script or []
+        self.cond = threading.Condition()
+        self.sessions = {}  # id -> {"cmds": [...], "fired": set of rule indexes, "first": bool}
+
+    @staticmethod
+    def _picture(value):
+        try:
+            raw = base64.b64decode(value.replace("-", "+").replace("_", "/") + "=" * (-len(value) % 4))
+        except (ValueError, AttributeError, TypeError):
+            raw = str(value).encode()
+        return {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+    def _record(self, message, invalid):
+        shown = dict(message) if isinstance(message, dict) else {"raw_type": type(message).__name__}
+        for key in ("jpeg", "crop_jpeg"):
+            if key in shown:
+                shown[key] = self._picture(shown[key])
+        record = {"t": time.time(), "message": shown}
+        if invalid:
+            record["invalid"] = invalid
+        if self.log_path:
+            with LOCK, self.log_path.open("a") as f:
+                f.write(json.dumps(record) + "\n")
+
+    def receive(self, session, messages):
+        for message in messages:
+            error = next(iter(self.validator.iter_errors(message)), None)
+            reason = None
+            if error is not None:
+                reason = (error.message[:200] if len(error.message) <= 200 else error.message[:197] + "...")
+            self._record(message, reason)
+            if reason is None:
+                self._fire(session, message)
+
+    def _fire(self, session, message):
+        with self.cond:
+            state = self.sessions.setdefault(session, {"cmds": [], "fired": set(), "first": False})
+            if not state["first"]:
+                state["first"] = True
+                for i, rule in enumerate(self.script):
+                    if rule.get("when") == "after_seconds":
+                        timer = threading.Timer(float(rule.get("value", 0)), self._timed, (session, i))
+                        timer.daemon = True
+                        timer.start()
+            for i, rule in enumerate(self.script):
+                when = rule.get("when")
+                if when == "candidate" and message["type"] == "enrollment_candidate":
+                    self._queue(state, session, rule, candidate_id=message["candidate_id"])
+                elif (when == "can_finish" and message["type"] == "enrollment_status" and i not in state["fired"]
+                      and can_finish(message["slots"])):
+                    state["fired"].add(i)
+                    self._queue(state, session, rule)
+
+    def _timed(self, session, index):
+        with self.cond:
+            state = self.sessions[session]
+            if index not in state["fired"]:
+                state["fired"].add(index)
+                self._queue(state, session, self.script[index])
+
+    def _queue(self, state, session, rule, candidate_id=None):
+        command = dict(rule["send"])
+        command.update(session_id=session, command_id=str(uuid.uuid4()))
+        if candidate_id and command.get("type") in ("approve", "reject"):
+            command["candidate_id"] = candidate_id
+        self.validator.validate(command)
+        state["cmds"].append({"seq": len(state["cmds"]), **command})
+        self.cond.notify_all()
+
+    def commands(self, session, after, wait):
+        deadline = time.monotonic() + wait
+        with self.cond:
+            while True:
+                cmds = [c for c in self.sessions.get(session, {"cmds": []})["cmds"] if c["seq"] > after]
+                left = deadline - time.monotonic()
+                if cmds or left <= 0:
+                    return cmds
+                self.cond.wait(left)
 
 
 def main():
@@ -159,6 +299,8 @@ def main():
     p.add_argument("--observations", type=Path)
     p.add_argument("--save-clips", type=Path)  # scene-window clips for viewing in tests: <observation_id>.mp4
     p.add_argument("--save-evidence", type=Path)  # every evidence part (proof videos): <observation_id>/<evidence_id>.<ext>
+    p.add_argument("--live-log", type=Path)  # every received live message as JSONL, pictures as size + sha256
+    p.add_argument("--live-script", type=Path)  # JSON list of {"when": candidate|can_finish|after_seconds, "value"?, "send": {command}}
     a = p.parse_args()
     if a.save_faces:
         a.save_faces.mkdir(parents=True, exist_ok=True)
@@ -171,7 +313,9 @@ def main():
     FaultHandler.save_evidence = a.save_evidence
     FaultHandler.observations = a.observations
     a.socket.unlink(missing_ok=True)
-    FaultHandler.store = Store(a.schemas, a.log, a.status, None, 0, 0)
+    FaultHandler.live = LiveLane(a.schemas / "enrollment-live.schema.json", a.live_log,
+                                 json.loads(a.live_script.read_text()) if a.live_script else None)
+    FaultHandler.store = EnrollmentStore(a.schemas, a.log, a.status, None, 0, 0)
     FaultHandler.mode_file, FaultHandler.attempts = a.mode_file, a.attempts
     socketserver.ThreadingUnixStreamServer.daemon_threads = True
     with socketserver.ThreadingUnixStreamServer(str(a.socket), FaultHandler) as server:
