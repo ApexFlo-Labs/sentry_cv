@@ -25,7 +25,7 @@
       "type": {"const": "enrollment_status"}, "session_id": {"$ref": "#/$defs/uuid"}, "camera_id": {"$ref": "#/$defs/id"},
       "seq": {"$ref": "#/$defs/seq"},
       "state": {"enum": ["starting", "capturing", "finishing", "done", "cancelled", "expired", "failed"]},
-      "guidance": {"enum": ["no_face", "multiple_faces", "too_far", "too_close", "blurry", "turn_more", "turn_less", "hold_still", "ok"]},
+      "guidance": {"enum": ["no_face", "multiple_faces", "too_far", "too_close", "blurry", "tilted", "not_a_clear_face", "relocked", "turn_more", "turn_less", "hold_still", "ok"]},
       "reason": {"type": "string", "minLength": 1, "maxLength": 200},
       "face_box": {"oneOf": [{"$ref": "#/$defs/bbox"}, {"type": "null"}]},
       "slots": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["slot", "state"], "properties": {
