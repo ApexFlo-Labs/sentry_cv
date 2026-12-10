@@ -197,6 +197,7 @@ expected_capabilities = {
     "wire_schema_version": "7.0",
     "multi_box_delivery": "7.0",
     "delivery_agent_protocol": "1.0",
+    "face_enrollment": "1.0",
 }
 assert contract["imageRegistration"]["capabilities"] == expected_capabilities
 assert release["capabilities"] == expected_capabilities
@@ -313,6 +314,26 @@ _want = _r.search(r"labels-json-sha256-([0-9a-f]{64})", (_here / "sentry-v8-cont
 assert _h.sha256(_raw).hexdigest() == _want, "action labels file does not match the contract hash"
 assert sorted(map(int, _j.loads(_raw))) == list(range(174)), "action labels: keys must be 0..173"
 assert (_here / "ACTION_SCORES.md").exists(), "ACTION_SCORES.md missing"
+
+# ---- face enrollment draft extension (2026-12-10) ----
+enroll = read_json("face-enrollment.example.json")
+check(schemas["observation.schema.json"], enroll["observation"])
+for item in enroll["evidence"]:
+    check(schemas["evidence.schema.json"], item["metadata"])
+for item in enroll["embeddings"]:
+    check(schemas["embedding.schema.json"], item)
+check(manifest_schema, enroll)
+assert contract["faceEnrollment"]["package"]["event_type"] == "face_enrollment"
+assert "face_enrollment_capture" in contract["boundary"]["edge"]
+assert contract["imageRegistration"]["capabilities"]["face_enrollment"] == "1.0"
+assert contract["schemas"]["enrollmentLive"] == "enrollment-live.schema.json"
+Draft202012Validator.check_schema(schemas["enrollment-live.schema.json"])
+# a non-enrollment package must keep presence_id and use_case_id on its embeddings
+normal = copy.deepcopy(enroll); normal["observation"]["event_type"] = "person_feature_sample"
+assert rejected(manifest_schema, normal)
+# source_frame_id is forbidden on the enrollment observation, required elsewhere
+bad = copy.deepcopy(enroll["observation"]); bad["source_frame_id"] = "cam-07:1"
+assert rejected(schemas["observation.schema.json"], bad)
 
 print(
     f"PASS: {len(schemas)} schemas, {len(events)} V7 wire examples, V8 desired state, "

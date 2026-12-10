@@ -12,8 +12,7 @@
     "stream_session_id",
     "use_case_id",
     "event_type",
-    "observed_at",
-    "source_frame_id"
+    "observed_at"
   ],
   "properties": {
     "schema_version": {
@@ -942,7 +941,8 @@
           "enum": [
             "healthy",
             "degraded",
-            "unavailable"
+            "unavailable",
+            "enrolling"
           ]
         },
         "reason": {
@@ -955,7 +955,8 @@
             "view_changed",
             "backpressure",
             "camera_disabled",
-            "other"
+            "other",
+            "enrollment_session"
           ]
         },
         "as_of": {
@@ -1011,7 +1012,62 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "enrolling"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "const": "enrollment_session"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "reason": {
+                "not": {
+                  "const": "enrollment_session"
+                }
+              }
+            }
+          }
         }
+      ]
+    },
+    {
+      "properties": {
+        "event_type": {
+          "const": "face_enrollment"
+        },
+        "enrollment": {
+          "$ref": "#/$defs/enrollment"
+        },
+        "started_at": {
+          "$ref": "#/$defs/utc"
+        },
+        "ended_at": {
+          "$ref": "#/$defs/utc"
+        },
+        "evidence_ids": {
+          "$ref": "#/$defs/nonemptyEvidenceIds"
+        },
+        "embedding_ids": {
+          "$ref": "#/$defs/nonemptyEmbeddingIds"
+        }
+      },
+      "required": [
+        "enrollment",
+        "evidence_ids",
+        "embedding_ids"
       ]
     }
   ],
@@ -1020,7 +1076,10 @@
       "if": {
         "properties": {
           "event_type": {
-            "const": "camera_health"
+            "enum": [
+              "camera_health",
+              "face_enrollment"
+            ]
           }
         },
         "required": [
@@ -1057,7 +1116,8 @@
               "camera_health",
               "track_lost",
               "presence_recovered",
-              "presence_ended_unknown"
+              "presence_ended_unknown",
+              "face_enrollment"
             ]
           }
         },
@@ -1102,6 +1162,28 @@
             "minLength": 1
           }
         }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "face_enrollment"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "source_frame_id": false
+        }
+      },
+      "else": {
+        "required": [
+          "source_frame_id"
+        ]
       }
     }
   ],
@@ -1295,6 +1377,42 @@
           "$ref": "#/$defs/utc"
         },
         "frame_count": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "enrollmentSlot": {
+      "enum": [
+        "front",
+        "left_30",
+        "right_30",
+        "left_60",
+        "right_60",
+        "up",
+        "down"
+      ]
+    },
+    "enrollment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "slots",
+        "crop_count"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "slots": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/enrollmentSlot"
+          }
+        },
+        "crop_count": {
           "type": "integer",
           "minimum": 1
         }

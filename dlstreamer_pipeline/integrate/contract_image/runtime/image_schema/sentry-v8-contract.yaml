@@ -13,7 +13,7 @@ compatibility:
   desiredStateLimitsChanged: false
   controlPlaneIngestChanged: false
   wireCompatibleWithV7Ingest: true
-  newEventTypes: none
+  newEventTypes: [face_enrollment]  # DRAFT extension, see faceEnrollment; none in the base 8.0 contract
   changedEventFields: none
   desiredStateContractMarker: sentry-v8
   sceneWindowExtension:  # DRAFT 2026-12-01, needs management acceptance (see sceneWindows)
@@ -31,7 +31,7 @@ hardwareProfile: intel-core-ultra-285h
 architectures: [amd64]
 imageRegistration:
   contractVersion: "8.0"
-  capabilities: {hardware_profile: intel-285h, wire_schema_version: "7.0", multi_box_delivery: "7.0", delivery_agent_protocol: "1.0"}
+  capabilities: {hardware_profile: intel-285h, wire_schema_version: "7.0", multi_box_delivery: "7.0", delivery_agent_protocol: "1.0", face_enrollment: "1.0"}
 schemas:
   desiredState: desired-state.schema.json
   desiredStateExample: desired-state.example.json
@@ -48,9 +48,11 @@ schemas:
   deliveryAgentError: delivery-agent-error.schema.json
   deliveryAgentExample: delivery-agent-package.example.json
   sceneWindowExample: scene-window.example.json
+  enrollmentLive: enrollment-live.schema.json
+  faceEnrollmentExample: face-enrollment.example.json
 
 boundary:
-  edge: [camera_observation, camera_local_presence, zone_and_line_facts, selected_evidence, embeddings, health, delivery_agent_handoff]
+  edge: [camera_observation, camera_local_presence, zone_and_line_facts, selected_evidence, embeddings, health, delivery_agent_handoff, face_enrollment_capture]
   management: [desired_state, rules, dwell_thresholds, alerts, incidents, named_face_gallery, cross_camera_association, semantic_search, retention]
   namedRecognition: qualifying_face_only
   bodyAndGait: candidate_association_only
@@ -170,6 +172,32 @@ sceneWindows:  # DRAFT extension 2026-12-01 (user decisions; edge measures and s
   managementOwns: [object_and_action_matching, word_lists, joining_adjacent_windows, alerts, clip_retention]
   deviceRule: no_model_runs_on_the_cpu
 
+faceEnrollment:  # DRAFT extension 2026-12-10 (needs management and delivery agent acceptance)
+  status: draft_pending_management_and_agent_acceptance
+  additiveOnly: true
+  capability: face_enrollment_1.0
+  desiredState: camera_enrollment_block_session_id_and_expires_at_at_most_one_enrolling_camera_per_deployment_unknown_fields_rejected
+  session: starting_capturing_finishing_done_or_cancelled_expired_failed_ended_session_id_is_ignored_if_seen_again
+  health: camera_state_enrolling_reason_enrollment_session_expected_not_degraded_or_unavailable_readyz_still_lists_the_camera
+  enrollmentHandoff: one_extra_in_flight_during_a_session  # next to producerScheduler.maximumInFlightHandoffs 4
+  liveLane:
+    schema: enrollment-live.schema.json
+    guarantee: best_effort_never_stored_never_retried_dropped_when_the_lane_is_down
+    edgeToManagement: [enrollment_preview, enrollment_status, enrollment_candidate, enrollment_command_result]
+    managementToEdge: [approve, reject, finish, cancel]
+    onlyEdgeFunctionAcceptingLiveCommands: true
+    commandsOnlyThrough: delivery_agent
+    onlyForSessionStartedByDesiredState: true
+  package:
+    event_type: face_enrollment
+    lane: normal_stored_retried_package
+    observation: enrollment_session_id_slots_crop_count_no_presence_id_no_use_case_id_no_source_frame_id
+    evidence: one_wide_face_crop_per_approved_crop_with_slot_yaw_pitch_roll_quality_and_its_own_source_frame_id
+    embeddings: one_adaface_ir101_face_embedding_per_crop_referencing_that_crops_evidence_no_presence_id_no_use_case_id
+    deliveryAgentRule: face_enrollment_packages_are_validated_by_schema_and_evidence_embedding_linkage_with_no_presence_association_and_no_source_frame_id_equality_with_the_observation
+  privacy: previews_and_candidates_only_in_memory_never_on_disk_or_in_logs_only_approved_crops_are_sent_edge_never_receives_a_name
+  namedFaceGallery: stays_management
+
 management:
   baseUrl: {env: SENTINEL_INGEST_BASE_URL, default: "https://sentinel-ingest-tls.sentinel.svc.cluster.local"}
   caller: delivery_agent_sidecar_only
@@ -216,7 +244,7 @@ runtimeAvailability:
     - failed_camera_counts_become_unknown_not_zero
     - healthy_cameras_continue_events_evidence_embeddings_and_delivery
 managementCompatibility:
-  cameraHealthStates: [healthy, degraded, unavailable]
+  cameraHealthStates: [healthy, degraded, unavailable, enrolling]  # enrolling (reason enrollment_session) is expected, never degraded or unavailable
   staleHeartbeat: surface_as_unavailable_with_reason_heartbeat_silence
   dashboard: show_per_camera_state_reason_and_last_reliable_at
   deploymentStatus: remain_ready_when_runtime_is_operational_even_if_one_or_more_cameras_are_unavailable
