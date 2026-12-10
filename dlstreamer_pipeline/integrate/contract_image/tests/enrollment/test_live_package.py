@@ -120,6 +120,21 @@ def test_package_validates(tmp_path):
     assert status == 201 and ack["status"] == "durable"
 
 
+def test_each_crop_keeps_its_own_capture_time(tmp_path):
+    cs = candidates(6)
+    for i, c in enumerate(cs[:5]):
+        c.captured_at = 1765360800.0 + 60 * i
+    manifest, parts = package.build_package(make_session(), "cam-07", "north-yard", 21, cs,
+                                            started_at=1765360800.0, ended_at=1765361340.0)
+    want = [f"2025-12-10T10:0{i}:00Z" for i in range(5)] + ["2025-12-10T10:09:00Z"]
+    assert [e["metadata"]["captured_at"] for e in manifest["evidence"]] == want
+    assert [e["captured_at"] for e in manifest["embeddings"]] == want
+    ob = manifest["observation"]
+    assert (ob["started_at"], ob["ended_at"], ob["observed_at"]) == (
+        "2025-12-10T10:00:00Z", "2025-12-10T10:09:00Z", "2025-12-10T10:09:00Z")
+    assert new_store(tmp_path).accept(manifest, parts)[0] == 201
+
+
 def test_package_id_stable():
     a, _ = package.build_package(make_session(), "cam-07", "d", 1, candidates(6), started_at=1.0, ended_at=2.0)
     b, _ = package.build_package(make_session(), "cam-07", "d", 1, candidates(6), started_at=1.0, ended_at=2.0)

@@ -107,7 +107,8 @@ class Candidate:
     quality: dict = field(default_factory=dict)
     score: float = 0.0
     frame_pts: int = 0
-    bbox_norm: "tuple | None" = None  # source face box (x1, y1, x2, y2) in 0..1; required for the package
+    bbox_norm: "tuple | None" = None  # wide-crop box (x1, y1, x2, y2) in 0..1 of the source frame; required for the package
+    captured_at: "float | None" = None  # epoch seconds of the frame the crop came from
 
 
 def _cos(a, b):

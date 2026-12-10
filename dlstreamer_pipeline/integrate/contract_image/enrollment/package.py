@@ -57,7 +57,8 @@ def _jpeg_size(data):
 def build_package(session, camera_id, deployment_id, config_revision, approved, *,
                   started_at, ended_at):
     """Session has no wall-clock times, so started_at/ended_at are epoch seconds passed in.
-    Candidates carry no capture time: captured_at is ended_at. Each needs bbox_norm."""
+    Each crop's evidence / embedding uses the crop's own captured_at (ended_at only if it has none).
+    Each needs bbox_norm."""
     sid = session.session_id
     ns = uuid.UUID(sid)
     observation_id = str(uuid.uuid5(ns, "observation"))
@@ -66,6 +67,7 @@ def build_package(session, camera_id, deployment_id, config_revision, approved, 
     for n, c in enumerate(approved):
         eid = str(uuid.uuid5(ns, f"evidence:{c.candidate_id}"))
         frame_id = f"{camera_id}:enroll:{sid}:{c.frame_pts}"[:200]
+        crop_at = _utc(ended_at if c.captured_at is None else c.captured_at)
         width, height = _jpeg_size(c.crop_jpeg)
         if c.bbox_norm is None:
             raise ValueError("candidate has no bbox_norm: face_crop evidence needs source_bbox_normalized")
@@ -75,7 +77,7 @@ def build_package(session, camera_id, deployment_id, config_revision, approved, 
         parts[name] = bytes(c.crop_jpeg)
         evidence.append({"metadata": {
             "schema_version": "7.0", "evidence_id": eid, "observation_id": observation_id,
-            "evidence_type": "face_crop", "captured_at": captured, "source_frame_id": frame_id,
+            "evidence_type": "face_crop", "captured_at": crop_at, "source_frame_id": frame_id,
             "source_bbox_normalized": {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, "content_type": "image/jpeg",
             "width": width, "height": height, "size_bytes": len(c.crop_jpeg),
             "sha256": "sha256:" + hashlib.sha256(c.crop_jpeg).hexdigest(),
@@ -85,7 +87,7 @@ def build_package(session, camera_id, deployment_id, config_revision, approved, 
             "schema_version": "7.0", "embedding_id": str(uuid.uuid5(ns, f"embedding:{c.candidate_id}")),
             "observation_id": observation_id, "evidence_id": eid, "profile_id": PROFILE,
             "kind": "face", "vector": [float(x) for x in c.embedding],
-            "quality": float(c.score), "captured_at": captured, "source_frame_id": frame_id,
+            "quality": float(c.score), "captured_at": crop_at, "source_frame_id": frame_id,
             "model_id": "adaface-ir101", "model_version": "v18.1",
             "preprocessing_id": "adaface-112-aligned", "normalization": "l2",
             "enrollment_session_id": sid})

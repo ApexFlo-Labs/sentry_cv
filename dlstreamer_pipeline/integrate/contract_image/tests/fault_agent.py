@@ -9,7 +9,7 @@ The mode is read from --mode-file on every request:
   hang   read the request, then send nothing for 40 s (client timeout is 30 s), then close
   live_down  the enrollment live routes answer 503 {"lane":"down"}; packages follow the ok path
 The enrollment live lane (/v1/enrollment/sessions/<id>/messages and /commands) records every received message to --live-log
-(pictures replaced by byte size and sha256) and queues commands from --live-script rules; it never touches package state.
+(pictures replaced by byte size, sha256 and JPEG width/height) and queues commands from --live-script rules; it never touches package state.
 Every attempt is logged to --attempts (package_id, manifest/evidence hashes, mode, concurrency).
 """
 import argparse
@@ -195,6 +195,28 @@ class FaultHandler(socketserver.StreamRequestHandler):
             pass
 
 
+def _jpeg_size(data):
+    """(width, height) from a JPEG frame header, or None."""
+    if data[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        m = data[i + 1]
+        if m == 0xFF:
+            i += 1
+            continue
+        if m in (0xD8, 0x01) or 0xD0 <= m <= 0xD7:
+            i += 2
+            continue
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+        i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    return None
+
+
 def can_finish(slots):
     """Finishing is allowed with at least 6 approved slots, one of them front."""
     approved = [x.get("slot") for x in slots if isinstance(x, dict) and x.get("state") == "approved"]
@@ -217,7 +239,11 @@ class LiveLane:
             raw = base64.b64decode(value.replace("-", "+").replace("_", "/") + "=" * (-len(value) % 4))
         except (ValueError, AttributeError, TypeError):
             raw = str(value).encode()
-        return {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        out = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        size = _jpeg_size(raw)
+        if size:  # picture size only (for preview size checks); never the picture
+            out["width"], out["height"] = size
+        return out
 
     def _record(self, message, invalid):
         shown = dict(message) if isinstance(message, dict) else {"raw_type": type(message).__name__}
