@@ -225,3 +225,25 @@ def test_reject_and_unknown_type():
     s, _ = mk(board=b)
     assert s.on_command(cmd("reject", "c1", "a1"))["ok"] is True
     assert s.on_command(cmd("bogus", "c2"))["reason"] == "unknown_command"
+
+
+def test_every_guidance_validates_against_live_schema():
+    import json
+    import pathlib
+    import jsonschema
+    schema = json.loads((pathlib.Path(__file__).resolve().parents[2]
+                         / "runtime/image_schema/enrollment-live.schema.json").read_text())
+    values = ["no_face", "multiple_faces", "too_far", "too_close", "blurry", "tilted",
+              "not_a_clear_face", "relocked", "turn_more", "turn_less", "hold_still", "ok"]
+    s, _ = mk()
+    s.on_faces([face(800, 300, 1100, 700)], 1)
+    for g in values:
+        st = s.status(g)
+        msg = {"type": "enrollment_status", "session_id": SID, "camera_id": "cam1", "seq": 0,
+               "state": st.state, "guidance": st.guidance, "face_box": None, "slots":
+               [{"slot": e["slot"], "state": e["state"] if e["state"] != "full" else "approved"}
+                for e in st.slots]}
+        jsonschema.validate(msg, schema)
+    assert set(values) == {"no_face", "multiple_faces", "too_far", "too_close", "blurry", "tilted",
+                           "not_a_clear_face", "relocked", "turn_more", "turn_less",
+                           "hold_still", "ok"}
