@@ -17,6 +17,13 @@
    the engine confirms that every camera took it (<cameras file>.applied.json with the file's sha256). A camera that
    fails, or no answer in APPLY_CONFIRM_SECONDS (default 60), puts the previous revision back on every camera and
    reports this one rejected; it is not tried again until the desired state changes.
+6. Face enrollment sessions (enrollment_manager.py, design 5.1 / 5.2; FACE_ENROLLMENT=1, default off: a desired state
+   with an `enrollment` block is then rejected, face_enrollment_disabled). A camera with a session is left out of the
+   cameras file (a per-camera remove; the active file a crash-restarted worker uses leaves it out too); the separate
+   enrollment process starts once the engine confirmed that file, and when the session ends (or a revision drops /
+   changes it, or it runs past expires_at + 240 s) the camera is written back under _APPLY and confirmed like a
+   revision. Health shows the camera `enrolling` / enrollment_session meanwhile. The whole desired-state reload holds
+   _APPLY, so putting a camera back never interleaves with a revision being written and applied.
 """
 import hashlib
 import json
@@ -29,6 +36,8 @@ import time
 from pathlib import Path
 
 from traffic_pilot_runtime import solution_image_entrypoint as supervisor
+
+from enrollment_manager import EnrollmentManager
 
 log = logging.getLogger("sentinel_solution_supervisor")
 STOP_SECONDS = float(os.getenv("WORKER_STOP_SECONDS", "30"))
@@ -100,6 +109,7 @@ def _apply_per_camera(self, desired, plan):
             sup._last_good = (desired, plan, active)
             sup._failed_hash = None
         sup.expected_camera_ids = tuple(c.camera_id for c in desired.cameras)  # startup admission: current cameras
+        _enrollment_after_apply(desired)
     log.info("revision applied per camera by the running worker (confirmed by every camera)",
              extra={"event": "desired_state_applied_per_camera", "revision": desired.revision})
 
@@ -113,10 +123,49 @@ def _write_worker_config(desired, path):
     if sup is not None and getattr(sup, "_failed_hash", None) == desired.content_hash and \
             getattr(sup, "_last_good", None) is not None:
         raise RuntimeError(f"revision {desired.revision} already failed; keeping the last valid revision")
-    return _original_write_worker_config(desired, path)
+    mgr = getattr(supervisor, "_enrollment", None)
+    if mgr is None:
+        return _original_write_worker_config(desired, path)
+    wanted = mgr.sessions_for(desired)  # ValueError: rejected, the last valid revision stays
+    mgr.prepare(desired, wanted)  # sessions this revision drops stop before the engine gets their camera back
+    return _original_write_worker_config(mgr.filter(desired), path)
+
+
+def _enrollment_after_apply(desired, released=False):
+    mgr = getattr(supervisor, "_enrollment", None)
+    if mgr is None:
+        return
+    try:
+        mgr.after_apply(desired, released=released)
+    except Exception:  # noqa: BLE001 - the revision itself is applied; never report it failed for this
+        log.exception("enrollment after-apply failed", extra={"event": "enrollment_manager_error"})
 
 
 supervisor.write_worker_config = _write_worker_config
+
+_original_operational_status = supervisor._camera_operational_status
+
+
+def _camera_operational_status(metrics_root, camera_id, now):
+    """A camera in an enrollment session is `enrolling` (not retrying) instead of missing from the engine."""
+    mgr = getattr(supervisor, "_enrollment", None)
+    state = mgr.camera_state(camera_id) if mgr is not None else None
+    return state if state is not None else _original_operational_status(metrics_root, camera_id, now)
+
+
+supervisor._camera_operational_status = _camera_operational_status
+
+_original_try_reload = supervisor.DesiredStateReloader._try_reload
+
+
+def _try_reload(self):
+    """Write-and-apply of a revision in one piece under _APPLY (the enrollment manager writes the cameras file under
+    the same lock when it puts a camera back)."""
+    with _APPLY:
+        return _original_try_reload(self)
+
+
+supervisor.DesiredStateReloader._try_reload = _try_reload
 
 
 supervisor.DesiredStateReloader._can_hot_reload = _can_apply_per_camera
@@ -156,7 +205,7 @@ def _start_or_replace(self, desired, plan, cameras_file):
     if self.process is not None:
         log.info("stopping the running worker before the new revision starts",
                  extra={"event": "worker_stopping_for_revision", "revision": desired.revision})
-        self.stop()
+        _stop_worker(self)
     try:
         _start(self, desired, plan, cameras_file)
     except Exception:
@@ -173,6 +222,7 @@ def _start_or_replace(self, desired, plan, cameras_file):
     shutil.copyfile(cameras_file, active)
     self._last_good = (desired, plan, active)
     self._failed_hash = None
+    _enrollment_after_apply(desired, released=True)  # this worker started without the enrolling camera
 
 
 def _restart_dead_workers(sup, stop_event):
@@ -212,6 +262,10 @@ _original_supervisor_init = WorkerSupervisor.__init__
 def _init(self, *a, **k):
     _original_supervisor_init(self, *a, **k)
     supervisor._live_supervisor = self  # for _write_worker_config
+    self._enrollment = supervisor._enrollment = EnrollmentManager(
+        Path(self.state.desired_state_path), Path(self.generated_dir), apply_lock=_APPLY, confirm=_confirmation,
+        write_whole=_write_whole, write_config=_original_write_worker_config, confirm_seconds=CONFIRM_SECONDS)
+    self._enrollment.start()
     self._watch_stop = threading.Event()
     threading.Thread(target=_restart_dead_workers, args=(self, self._watch_stop), daemon=True,
                      name="worker-restarter").start()
@@ -220,9 +274,17 @@ def _init(self, *a, **k):
 _original_stop = WorkerSupervisor.stop
 
 
-def _stop(self):
-    with _APPLY:  # shutdown: the restarter re-checks sup.process under the same lock and sees None
+def _stop_worker(self):
+    with _APPLY:  # the restarter re-checks sup.process under the same lock and sees None
         return _original_stop(self)
+
+
+def _stop(self):
+    """Shutdown (V8 main): the enrollment process too. A worker replaced for a new revision uses _stop_worker."""
+    mgr = getattr(self, "_enrollment", None)
+    if mgr is not None:
+        mgr.stop()
+    return _stop_worker(self)
 
 
 WorkerSupervisor.__init__ = _init
