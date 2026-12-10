@@ -145,15 +145,15 @@ def test_submit_multipart_and_success(make_server, tmp_path):
         mf = json.loads(got.pop("manifest"))
         return store.accept(mf, got)
     server = make_server(reply)
-    assert package.submit(server.path, manifest, parts) == 201
-    assert package.submit(server.path, manifest, parts) == 200
+    assert package.submit(server.path, manifest, parts) == (201, True, "stored")
+    assert package.submit(server.path, manifest, parts) == (200, True, "duplicate")
 
 
 def test_submit_retries_then_gives_up(make_server):
     server = make_server(lambda n, m, p: (503, {"error": {"code": "busy", "retryable": True}}))
     manifest, parts = package.build_package(make_session(), "cam-07", "d", 1, candidates(6),
                                             started_at=1.0, ended_at=2.0)
-    assert package.submit(server.path, manifest, parts) == 503
+    assert package.submit(server.path, manifest, parts) == (503, False, "exhausted")
     assert len(server.requests) == 6
     gaps = [b - a for a, b in zip(server.times, server.times[1:])]
     for got, want in zip(gaps, (0.25, 0.5, 1, 2, 4)):
@@ -164,8 +164,29 @@ def test_submit_no_retry_on_invalid_or_conflict(make_server):
     server = make_server(lambda n, m, p: (409, {"error": {"code": "package_id_conflict"}}))
     manifest, parts = package.build_package(make_session(), "cam-07", "d", 1, candidates(6),
                                             started_at=1.0, ended_at=2.0)
-    assert package.submit(server.path, manifest, parts) == 409
+    assert package.submit(server.path, manifest, parts) == (409, False, "conflict")
     assert len(server.requests) == 1
+
+
+def test_submit_503_not_retryable_stops(make_server):
+    server = make_server(lambda n, m, p: (503, {"error": {"code": "x", "retryable": False}}))
+    manifest, parts = package.build_package(make_session(), "cam-07", "d", 1, candidates(6),
+                                            started_at=1.0, ended_at=2.0)
+    assert package.submit(server.path, manifest, parts) == (503, False, "not_retryable")
+    assert len(server.requests) == 1
+
+
+def test_submit_bad_ack_not_retried(make_server):
+    manifest, parts = package.build_package(make_session(), "cam-07", "d", 1, candidates(6),
+                                            started_at=1.0, ended_at=2.0)
+    bad = {"status": "durable", "package_id": manifest["package_id"], "deployment_id": "d",
+           "sequences": [{"sequence": 1, "object_type": "observation",
+                          "object_id": manifest["observation"]["observation_id"]}]}
+    server = make_server(lambda n, m, p: (201, bad))
+    assert package.submit(server.path, manifest, parts) == (201, False, "bad_ack")
+    assert len(server.requests) == 1
+    server2 = make_server(lambda n, m, p: (200, {}))
+    assert package.submit(server2.path, manifest, parts).reason == "bad_ack"
 
 
 def test_preview_and_messages(make_server):

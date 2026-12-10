@@ -9,6 +9,7 @@ import http.client
 import json
 import time
 import uuid
+from typing import NamedTuple
 
 
 from enrollment.live import _UnixConn
@@ -17,6 +18,7 @@ PROFILE = "adaface-ir101-v18.1"
 RETRY_DELAYS = (0.25, 0.5, 1.0, 2.0, 4.0)
 MAX_ATTEMPTS = 6
 REQUEST_TIMEOUT = 30.0
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 RETRYABLE = (429, 503)
 SLOT_ORDER = ("front", "left_30", "right_30", "left_60", "right_60", "up", "down")
 QUALITY_KEYS = ("score", "mirror_cos", "detector_confidence", "sharpness", "ada_norm")
@@ -117,9 +119,39 @@ def _multipart(manifest, parts):
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
-def submit(socket_path, manifest, parts, sleep=time.sleep) -> int:
-    """POST /v1/packages; returns the final HTTP status (0 if never answered).
-    200 duplicate and 201 stored are success, 409 and 400 are final, 429/503/timeout retry."""
+class SubmitResult(NamedTuple):
+    status: int   # last HTTP status, 0 if never answered
+    ok: bool      # package durably stored (201) or already stored (200), ack verified
+    reason: str   # stored|duplicate|conflict|invalid|not_retryable|bad_ack|exhausted
+
+
+def _check_ack(payload, manifest, expected):
+    """Copy of the live client's acknowledgement check."""
+    if not isinstance(payload, dict) or payload.get("status") != expected:
+        return False
+    if payload.get("package_id") != manifest["package_id"]:
+        return False
+    if payload.get("deployment_id") != manifest["deployment_id"]:
+        return False
+    want = [("observation", manifest["observation"]["observation_id"]),
+            *(("evidence", e["metadata"]["evidence_id"]) for e in manifest["evidence"]),
+            *(("embedding", e["embedding_id"]) for e in manifest["embeddings"])]
+    rows = payload.get("sequences") or []
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return False
+    got = [(r.get("object_type"), r.get("object_id")) for r in rows]
+    seqs = [r.get("sequence") for r in rows]
+    if got != want or not seqs or not all(isinstance(q, int) and not isinstance(q, bool) for q in seqs):
+        return False
+    return seqs == list(range(seqs[0], seqs[0] + len(seqs)))
+
+
+def submit(socket_path, manifest, parts, sleep=time.sleep) -> SubmitResult:
+    """POST /v1/packages.
+    200 duplicate / 201 durable: ok only if the acknowledgement matches the manifest (else bad_ack,
+    not retried). 409 conflict and other 4xx (invalid) are final. 429/503 retry only when the
+    error body says retryable: true; an unparseable body counts as not retryable and stops.
+    Timeouts and connection errors retry. Delays 0.25..4 s, at most 6 attempts, then exhausted."""
     body, ctype = _multipart(manifest, parts)
     status = 0
     for attempt in range(MAX_ATTEMPTS):
@@ -130,13 +162,27 @@ def submit(socket_path, manifest, parts, sleep=time.sleep) -> int:
             conn.request("POST", "/v1/packages", body=body, headers={
                 "Content-Type": ctype, "Content-Length": str(len(body))})
             resp = conn.getresponse()
-            resp.read()
+            data = resp.read(MAX_RESPONSE_BYTES + 1)
             status = resp.status
         except (OSError, http.client.HTTPException):
             status = 0
             continue
         finally:
             conn.close()
-        if status not in RETRYABLE:
-            return status
-    return status
+        try:
+            payload = json.loads(data) if len(data) <= MAX_RESPONSE_BYTES else None
+        except ValueError:
+            payload = None
+        if status in (200, 201):
+            expected = "duplicate" if status == 200 else "durable"
+            if _check_ack(payload, manifest, expected):
+                return SubmitResult(status, True, "duplicate" if status == 200 else "stored")
+            return SubmitResult(status, False, "bad_ack")
+        error = payload.get("error") if isinstance(payload, dict) else None
+        retryable = isinstance(error, dict) and error.get("retryable") is True
+        if status in RETRYABLE and retryable:
+            continue
+        if status in RETRYABLE:
+            return SubmitResult(status, False, "not_retryable")
+        return SubmitResult(status, False, "conflict" if status == 409 else "invalid")
+    return SubmitResult(status, False, "exhausted")
