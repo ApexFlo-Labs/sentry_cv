@@ -16,13 +16,15 @@ import cv2
 import numpy as np
 
 from enrollment import package
-from enrollment.session import ENDED
+from enrollment.session import ENDED, LOCK_IOU, _iou
 from enrollment.slots import Candidate, passes_gates, score_for, slot_for
 
 EXIT = {"done": 0, "cancelled": 3, "expired": 4, "idle_timeout": 5, "failed": 1}
 PREVIEW_SIDE = 640
 PREVIEW_QUALITY = 70
 DEFAULT_IDLE_SECONDS = 300.0
+RELOCK_SHOW_SECONDS = 1.0   # `relocked` stays the guidance at least this long and until one status carried it
+RELOCK_HOLD_SECONDS = 2.0   # no new candidates this long after a re-lock (the operator must see the switch first)
 
 
 def idle_seconds():
@@ -138,6 +140,9 @@ class _Loop:
         self.last_preview = None
         self.last_status = session.status()
         self.written = None
+        self.prev_locked = None    # last locked box (kept over no-face frames, as Session does)
+        self.relock_at = None      # clock of the last re-lock
+        self.relock_sent = True    # a status carrying `relocked` has gone out since then
 
     # ---- messages ----------------------------------------------------
     def _seq(self):
@@ -146,6 +151,8 @@ class _Loop:
 
     def status_msg(self, st=None):
         st = st or self.s.status(self.last_status.guidance)
+        if st.guidance == "relocked":
+            self.relock_sent = True
         slots = []
         for e in st.slots:
             d = {"slot": e["slot"], "state": "approved" if e["state"] == "full" else e["state"]}
@@ -179,38 +186,52 @@ class _Loop:
         s.frame_size = (bgr.shape[1], bgr.shape[0])
         st = s.on_faces(m.detect(bgr), pts)
         face = s.locked
-        if face is not None and st.guidance not in ("no_face", "too_close"):
+        now = self.clock()
+        if face is not None:
+            # Same rule as Session.on_faces: a new lock never overlaps the previous one by LOCK_IOU. Detected here
+            # because Session reports `multiple_faces` over `relocked` and only for one frame.
+            if self.prev_locked is not None and _iou(face.box, self.prev_locked) < LOCK_IOU:
+                self.relock_at, self.relock_sent = now, False
+                _log("enrollment_relocked", session_id=s.session_id)
+            self.prev_locked = face.box
+        held = self.relock_at is not None and now - self.relock_at < RELOCK_HOLD_SECONDS
+        if face is not None and self.relock_at is not None and (
+                not self.relock_sent or now - self.relock_at < RELOCK_SHOW_SECONDS):
+            st = s.status("relocked")
+        elif face is not None and not held and st.guidance not in ("no_face", "too_close"):
             st = self._capture(bgr, pts, face, now_wall)
         self.last_status = st
-        now = self.clock()
         if self.last_preview is None or now - self.last_preview >= self.preview_interval:
             self.last_preview = now
-            self.outbox.append({"type": "enrollment_preview", "session_id": s.session_id,
-                                "camera_id": s.camera_id, "seq": self._seq(), "captured_at": _utc(now_wall, ms=True),
-                                "jpeg": _b64(preview_jpeg(bgr))})
-            self.outbox.append(self.status_msg(st))
+            if self.lane.lane_up:   # no preview encoding while nobody can receive it
+                self.outbox.append({"type": "enrollment_preview", "session_id": s.session_id,
+                                    "camera_id": s.camera_id, "seq": self._seq(),
+                                    "captured_at": _utc(now_wall, ms=True), "jpeg": _b64(preview_jpeg(bgr))})
+            self.outbox.append(self.status_msg(st))   # status also probes whether the lane is back
 
     def _capture(self, bgr, pts, face, now_wall):
         s, m, cfg = self.s, self.m, self.s.board.cfg
         try:
             pitch, yaw, roll = m.pose(bgr, face.box)
-            chip = m.chip(bgr, face)
         except ValueError:
             return s.note_quality("not_a_clear_face", None, None)
         slot = slot_for(yaw, pitch)
         if slot is None or any(e["slot"] == slot and e["state"] == "full" for e in s.board.state()):
             return s.note_quality(None, yaw, pitch)
+        try:
+            chip = m.chip(bgr, face)
+        except ValueError:
+            return s.note_quality("not_a_clear_face", yaw, pitch)
         width = face.box[2] - face.box[0]
         sharp = sharpness(chip)
         reason = passes_gates(width, face.score, roll, sharp, 1.0, slot, cfg)  # cheap gates first
-        mirror = None
         if reason is None:
-            mirror = float(np.clip(m.mirror_cos(chip), -1.0, 1.0))
+            emb, ada_norm, mirror = m.embed_mirror(chip)   # two AdaFace runs: vector reused for the mirror check
+            mirror = float(np.clip(mirror, -1.0, 1.0))
             reason = passes_gates(width, face.score, roll, sharp, mirror, slot, cfg)
         st = s.note_quality(reason, yaw, pitch)
         if reason is not None:
             return st
-        emb, ada_norm = m.embed(chip)
         score = score_for(mirror, face.score, ada_norm, sharp, slot)
         quality = {"score": float(min(1.0, max(0.0, score))), "mirror_cos": mirror,
                    "detector_confidence": float(min(1.0, max(0.0, face.score))),

@@ -127,6 +127,10 @@ class StubModels:
     def mirror_cos(self, chip):
         return 0.9
 
+    def embed_mirror(self, chip):
+        e, n = self.embed(chip)
+        return e, n, self.mirror_cos(chip)
+
     @staticmethod
     def wide_bounds(shape, box):
         from enrollment.faces import EnrollmentModels
@@ -235,6 +239,67 @@ def test_lane_down_idle(agents, tmp_path, monkeypatch):
     assert 5.5 <= time.monotonic() - t0 < 12
     st = json.loads((tmp_path / "st.json").read_text())
     assert (st["state"], st["reason"]) == ("expired", "idle_timeout")
+
+
+class TwoFaceModels(StubModels):
+    """Locked person A moves a little each frame next to a small bystander B; at `switch_at` A jumps away (A2,
+    no overlap with A): the session must re-lock. track_key tags which face a chip came from."""
+
+    def __init__(self, switch_after):
+        super().__init__()
+        self.switch_after = switch_after
+        self.t0 = None
+        self.switched_at = None
+        self.frame = 0
+        self.chips = []          # (time, track_key)
+        self.e_n = 0
+
+    def detect(self, bgr):
+        now = time.time()
+        self.t0 = self.t0 or now
+        self.frame += 1
+        lm = super().detect(bgr)[0].landmarks
+        dx = 2.0 * (self.frame % 10)
+        b = FaceObs((200.0, 300.0, 300.0, 420.0), 0.9, lm, 1)       # bystander, < half of A
+        if now - self.t0 < self.switch_after:
+            a = FaceObs((860.0 + dx, 380.0, 1060.0 + dx, 620.0), 0.9, lm, 0)
+        else:
+            if self.switched_at is None:
+                self.switched_at = now
+            a = FaceObs((1400.0 + dx, 380.0, 1600.0 + dx, 620.0), 0.9, lm, 2)
+        return [b, a]
+
+    def chip(self, bgr, face):
+        self.chips.append((time.time(), face.track_key))
+        return super().chip(bgr, face)
+
+    def embed(self, chip):
+        v, _ = super().embed(chip)
+        self.e_n += 1
+        return v, 10.0 + 0.05 * self.e_n     # rising score: every new candidate replaces the offered one
+
+
+def test_relock_shown_and_holds_candidates(agents, tmp_path):
+    a = agents()
+    m = TwoFaceModels(switch_after=2.0)
+    code = run(a.sock, make_session(str(uuid.uuid4()), expires_in=6), models=m)
+    assert code == EXIT["expired"]
+    assert_no_invalid(a)
+    assert m.switched_at is not None
+    before = [k for t, k in m.chips if t < m.switched_at]
+    after = [k for t, k in m.chips if t >= m.switched_at]
+    assert before and set(before) == {0}, "lock must follow the overlapping face A, never the bystander"
+    assert after and set(after) == {2}
+    log = a.log()
+    relocked = [r for r in log if r["message"].get("type") == "enrollment_status" and r["message"]["guidance"] == "relocked"]
+    assert relocked, [r["message"].get("guidance") for r in log if r["message"].get("type") == "enrollment_status"]
+    assert relocked[0]["t"] >= m.switched_at
+    pre = [r for r in log if r["message"].get("type") == "enrollment_status" and r["t"] < m.switched_at]
+    assert pre and all(r["message"]["guidance"] != "relocked" for r in pre)
+    cands = [r["t"] for r in log if r["message"].get("type") == "enrollment_candidate"]
+    assert any(t < m.switched_at for t in cands)
+    assert not [t for t in cands if m.switched_at <= t < m.switched_at + 2.0], "candidate within 2 s of a re-lock"
+    assert any(t >= m.switched_at + 2.0 for t in cands), "capture resumes after the hold"
 
 
 class FakeLane:

@@ -103,6 +103,15 @@ def test_embedding_shape_norm(models):
     assert -1.0 <= mc <= 1.0
 
 
+def test_embed_mirror_matches_separate_calls(models):
+    bgr = frame_at("turn.mkv", TURN_DETECT_T)
+    chip = models.chip(bgr, best(models, bgr))
+    e, n, mc = models.embed_mirror(chip)
+    e2, n2 = models.embed(chip)
+    assert e.dtype == np.float32 and float(e @ e2) > 0.9999 and abs(n - n2) < 1e-3
+    assert abs(mc - models.mirror_cos(chip)) < 1e-4
+
+
 def test_pose_front_vs_side(models):
     fb = frame_at(FRONT[0], FRONT[1])
     _, yaw_f, _ = models.pose(fb, best(models, fb).box)

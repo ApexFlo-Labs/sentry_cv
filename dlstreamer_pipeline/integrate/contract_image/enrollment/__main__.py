@@ -8,12 +8,15 @@ Own GPU decode (GStreamer), own models (GPU/NPU only), live lane and package ove
 The camera URL is never logged.
 """
 import argparse
+import ctypes
+import ctypes.util
 import datetime
 import os
 import sys
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from enrollment.loop import EXIT, idle_seconds, make_submit, run_session, write_status  # noqa: F401 (re-exported)
@@ -29,20 +32,50 @@ def read_source(source):
     return Path(source.removeprefix("file:")).read_text(encoding="utf-8").strip()
 
 
+class _MapInfo(ctypes.Structure):
+    """GstMapInfo (gst/gstmemory.h)."""
+    _fields_ = [("memory", ctypes.c_void_p), ("flags", ctypes.c_int), ("data", ctypes.POINTER(ctypes.c_uint8)),
+                ("size", ctypes.c_size_t), ("maxsize", ctypes.c_size_t), ("user_data", ctypes.c_void_p * 4),
+                ("_gst_reserved", ctypes.c_void_p * 4)]
+
+
+_GST = None
+
+
+def _libgst():
+    global _GST
+    if _GST is None:
+        lib = ctypes.CDLL(ctypes.util.find_library("gstreamer-1.0") or "libgstreamer-1.0.so.0")
+        lib.gst_buffer_map.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MapInfo), ctypes.c_int]
+        lib.gst_buffer_map.restype = ctypes.c_int
+        lib.gst_buffer_unmap.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MapInfo)]
+        lib.gst_buffer_unmap.restype = None
+        _GST = lib
+    return _GST
+
+
 def _sample_to_bgr(sample):
-    from gi.repository import Gst
+    """BGRx sample -> BGR array with one pass over the mapped frame: gst_buffer_map through ctypes gives a
+    zero-copy strided view (PyGObject's MapInfo.data would copy the 8 MB frame into bytes first), and
+    cv2.cvtColor reads it once into the new array. The mapped memory is the VA surface (uncached), so this read
+    is the floor of the cost."""
     s = sample.get_caps().get_structure(0)
     w, h = s.get_value("width"), s.get_value("height")
     buf = sample.get_buffer()
-    ok, info = buf.map(Gst.MapFlags.READ)
-    if not ok:
+    lib, info, ptr = _libgst(), _MapInfo(), hash(buf)  # hash() of a PyGObject boxed value is its C pointer
+    if not lib.gst_buffer_map(ptr, ctypes.byref(info), 1):   # GST_MAP_READ
         raise RuntimeError("cannot map frame buffer")
     try:
-        stride = info.size // h
-        a = np.frombuffer(info.data, np.uint8, count=stride * h).reshape(h, stride)
-        bgr = a[:, :w * 4].reshape(h, w, 4)[:, :, :3].copy()
+        from gi.repository import GstVideo
+        meta = GstVideo.buffer_get_video_meta(buf)
+        stride, offset = (meta.stride[0], meta.offset[0]) if meta else (info.size // h, 0)
+        if offset + stride * h > info.size or stride < w * 4:
+            raise RuntimeError("unexpected frame layout")
+        flat = np.ctypeslib.as_array(info.data, shape=(info.size,))
+        view = flat[offset:offset + stride * h].reshape(h, stride)[:, :w * 4].reshape(h, w, 4)
+        bgr = cv2.cvtColor(view, cv2.COLOR_BGRA2BGR)
     finally:
-        buf.unmap(info)
+        lib.gst_buffer_unmap(ptr, ctypes.byref(info))
     return bgr, buf.pts
 
 
@@ -51,6 +84,7 @@ def gst_frames(uri, fps):
     after RECONNECT_SECONDS (the loop ends the session when frames stay away longer than the idle timeout)."""
     import gi
     gi.require_version("Gst", "1.0")
+    gi.require_version("GstVideo", "1.0")
     from gi.repository import Gst
     Gst.init(None)
     n = 0
@@ -111,6 +145,7 @@ def main(argv=None):
     from enrollment.slots import Gates, SlotBoard
 
     a = parse_args(argv)
+    cv2.setNumThreads(1)   # OpenCV's worker pool spins on the uncached frame reads; one thread costs less CPU
     clock, wallclock = time.monotonic, time.time
     expires_at = clock() + (_epoch(a.expires_at) - wallclock())
     session = Session(a.session_id, a.camera_id, expires_at, idle_seconds(), SlotBoard(Gates.from_env()), (0, 0),

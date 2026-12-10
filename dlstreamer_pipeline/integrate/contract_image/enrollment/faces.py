@@ -148,6 +148,12 @@ class EnrollmentModels:
         e, n = self._run_ada(chip)
         return e.astype(np.float32), n
 
+    def embed_mirror(self, chip):
+        """(embedding, ada_norm, mirror_cos) with two AdaFace runs: the chip's vector is reused for the mirror check."""
+        e, n = self._run_ada(chip)
+        m, _ = self._run_ada(chip[:, ::-1].copy())
+        return e.astype(np.float32), n, float(e @ m)
+
     def mirror_cos(self, chip):
         a, _ = self._run_ada(chip)
         b, _ = self._run_ada(chip[:, ::-1].copy())
