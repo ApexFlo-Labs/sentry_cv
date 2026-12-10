@@ -328,9 +328,67 @@ assert "face_enrollment_capture" in contract["boundary"]["edge"]
 assert contract["imageRegistration"]["capabilities"]["face_enrollment"] == "1.0"
 assert contract["schemas"]["enrollmentLive"] == "enrollment-live.schema.json"
 Draft202012Validator.check_schema(schemas["enrollment-live.schema.json"])
-# a non-enrollment package must keep presence_id and use_case_id on its embeddings
-normal = copy.deepcopy(enroll); normal["observation"]["event_type"] = "person_feature_sample"
-assert rejected(manifest_schema, normal)
+def normal_person_package():
+    """A fully valid person_feature_sample package (one face crop, one adaface embedding)."""
+    obs, ev, emb, pres = ("c0000000-0000-4000-8000-000000000001", "c0000000-0000-4000-8000-000000000002",
+                          "c0000000-0000-4000-8000-000000000003", "c0000000-0000-4000-8000-000000000004")
+    vector = [0.0] * 512
+    vector[0] = 1.0
+    return {
+        "protocol_version": "1.0", "package_id": "c0000000-0000-4000-8000-000000000005",
+        "deployment_id": "north-yard",
+        "observation": {
+            "schema_version": "7.0", "observation_id": obs, "deployment_id": "north-yard",
+            "camera_id": "cam-01", "config_revision": 3,
+            "stream_session_id": "c0000000-0000-4000-8000-000000000006", "use_case_id": "identity-1",
+            "event_type": "person_feature_sample", "observed_at": "2026-12-10T10:00:00Z",
+            "source_frame_id": "cam-01:10", "presence_id": pres, "track_id": "7", "kind": "face",
+            "profile_id": "adaface-ir101-v18.1", "quality": 0.9, "sample_reason": "first_qualified",
+            "evidence_ids": [ev], "embedding_ids": [emb]},
+        "evidence": [{"metadata": {
+            "schema_version": "7.0", "evidence_id": ev, "observation_id": obs, "evidence_type": "face_crop",
+            "captured_at": "2026-12-10T10:00:00Z", "source_frame_id": "cam-01:10",
+            "source_bbox_normalized": {"x1": .4, "y1": .2, "x2": .5, "y2": .4}, "content_type": "image/jpeg",
+            "width": 224, "height": 256, "size_bytes": 1, "sha256": "sha256:" + "0" * 64},
+            "part_name": "evidence_0"}],
+        "embeddings": [{
+            "schema_version": "7.0", "embedding_id": emb, "observation_id": obs, "use_case_id": "identity-1",
+            "evidence_id": ev, "profile_id": "adaface-ir101-v18.1", "kind": "face", "vector": vector,
+            "quality": 0.9, "captured_at": "2026-12-10T10:00:00Z", "source_frame_id": "cam-01:10",
+            "presence_id": pres, "model_id": "adaface-ir101", "model_version": "v18.1",
+            "preprocessing_id": "adaface-112-aligned", "normalization": "l2"}]}
+
+
+normal = normal_person_package()
+check(manifest_schema, normal)
+check(schemas["observation.schema.json"], normal["observation"])
+check(schemas["embedding.schema.json"], normal["embeddings"][0])
+for field in ("presence_id", "use_case_id"):
+    # embedding.schema.json alone refuses a non-enrollment embedding without the field
+    bad = copy.deepcopy(normal["embeddings"][0]); del bad[field]
+    assert rejected(schemas["embedding.schema.json"], bad), field
+    # so does the package schema, at exactly that embedding
+    bad = copy.deepcopy(normal); del bad["embeddings"][0][field]
+    errors = list(Draft202012Validator(manifest_schema, format_checker=FORMATS).iter_errors(bad))
+    assert errors and all(list(e.path) == ["embeddings", 0] and field in e.message for e in errors), field
+# every embedding of the other profiles is also refused without them
+for profile, kind, size in (("transreid-ssl-v18.1", "body", 384), ("siglip2-base-v1", "semantic", 768)):
+    other = copy.deepcopy(normal["embeddings"][0])
+    other.update(profile_id=profile, kind=kind, vector=[1.0] + [0.0] * (size - 1))
+    if kind == "semantic":
+        del other["quality"]; other["presence_id"] = None
+    check(schemas["embedding.schema.json"], other)
+    for field in ("presence_id", "use_case_id"):
+        bad = copy.deepcopy(other); del bad[field]
+        assert rejected(schemas["embedding.schema.json"], bad), (profile, field)
+# an enrollment embedding is told apart by enrollment_session_id and may not carry presence_id / use_case_id
+bad = copy.deepcopy(enroll["embeddings"][0]); bad["presence_id"] = normal["embeddings"][0]["presence_id"]
+assert rejected(schemas["embedding.schema.json"], bad)
+bad = copy.deepcopy(normal["embeddings"][0]); bad["enrollment_session_id"] = enroll["observation"]["enrollment"]["session_id"]
+assert rejected(schemas["embedding.schema.json"], bad)
+# an enrollment package whose embeddings lack the session id is refused
+bad = copy.deepcopy(enroll); del bad["embeddings"][0]["enrollment_session_id"]
+assert rejected(manifest_schema, bad)
 # source_frame_id is forbidden on the enrollment observation, required elsewhere
 bad = copy.deepcopy(enroll["observation"]); bad["source_frame_id"] = "cam-07:1"
 assert rejected(schemas["observation.schema.json"], bad)

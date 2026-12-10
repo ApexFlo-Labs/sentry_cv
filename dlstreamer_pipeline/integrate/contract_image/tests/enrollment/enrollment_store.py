@@ -53,8 +53,8 @@ class EnrollmentStore(Store):
                 raise ValueError("embedding parent mismatch")
             if item["evidence_id"] not in evidence_ids:
                 raise ValueError("embedding evidence mismatch")
-            if "presence_id" in item:
-                raise ValueError("face_enrollment embeddings carry no presence_id")
+            if "presence_id" in item or item["enrollment_session_id"] != observation["enrollment"]["session_id"]:
+                raise ValueError("face_enrollment embeddings carry the session id and no presence_id")
         digest = self.digest(manifest, ordered)
         package_id = manifest["package_id"]
         with self.lock:

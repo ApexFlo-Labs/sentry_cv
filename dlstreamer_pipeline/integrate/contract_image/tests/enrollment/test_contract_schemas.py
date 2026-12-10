@@ -80,30 +80,73 @@ def test_example_package_valid(tmp_path):
     assert all("presence_id" not in e and "use_case_id" not in e for e in manifest["embeddings"])
 
 
-def test_enrollment_embedding_without_presence_only_for_enrollment(tmp_path):
-    manifest = example()
-    parts = example_parts(manifest)
-    # Same embeddings, but under a person_feature_sample observation: invalid.
-    obs = manifest["observation"]
-    obs["event_type"] = "person_feature_sample"
-    obs.pop("enrollment")
-    obs.update({"presence_id": str(uuid.uuid4()), "track_id": "7", "kind": "face",
-                "profile_id": "adaface-ir101-v18.1", "quality": 0.9,
-                "sample_reason": "first_qualified", "use_case_id": "identity-1"})
-    with pytest.raises(Exception):
-        new_store(tmp_path).accept(manifest, parts)
-    # Duplicate and conflict behave as in Store.
+def normal_person_package():
+    """A fully valid person_feature_sample package (one face crop, one adaface embedding)."""
+    obs, ev, emb, pres = ("c0000000-0000-4000-8000-000000000001", "c0000000-0000-4000-8000-000000000002",
+                          "c0000000-0000-4000-8000-000000000003", "c0000000-0000-4000-8000-000000000004")
+    vector = [0.0] * 512
+    vector[0] = 1.0
+    return {
+        "protocol_version": "1.0", "package_id": "c0000000-0000-4000-8000-000000000005",
+        "deployment_id": "north-yard",
+        "observation": {
+            "schema_version": "7.0", "observation_id": obs, "deployment_id": "north-yard",
+            "camera_id": "cam-01", "config_revision": 3,
+            "stream_session_id": "c0000000-0000-4000-8000-000000000006", "use_case_id": "identity-1",
+            "event_type": "person_feature_sample", "observed_at": "2026-12-10T10:00:00Z",
+            "source_frame_id": "cam-01:10", "presence_id": pres, "track_id": "7", "kind": "face",
+            "profile_id": "adaface-ir101-v18.1", "quality": 0.9, "sample_reason": "first_qualified",
+            "evidence_ids": [ev], "embedding_ids": [emb]},
+        "evidence": [{"metadata": {
+            "schema_version": "7.0", "evidence_id": ev, "observation_id": obs, "evidence_type": "face_crop",
+            "captured_at": "2026-12-10T10:00:00Z", "source_frame_id": "cam-01:10",
+            "source_bbox_normalized": {"x1": .4, "y1": .2, "x2": .5, "y2": .4}, "content_type": "image/jpeg",
+            "width": 224, "height": 256, "size_bytes": 1, "sha256": "sha256:" + "0" * 64},
+            "part_name": "evidence_0"}],
+        "embeddings": [{
+            "schema_version": "7.0", "embedding_id": emb, "observation_id": obs, "use_case_id": "identity-1",
+            "evidence_id": ev, "profile_id": "adaface-ir101-v18.1", "kind": "face", "vector": vector,
+            "quality": 0.9, "captured_at": "2026-12-10T10:00:00Z", "source_frame_id": "cam-01:10",
+            "presence_id": pres, "model_id": "adaface-ir101", "model_version": "v18.1",
+            "preprocessing_id": "adaface-112-aligned", "normalization": "l2"}]}
+
+
+def _errors(manifest, tmp_path):
+    return list(new_store(tmp_path).validator.iter_errors(manifest))
+
+
+@pytest.mark.parametrize("field", ["presence_id", "use_case_id"])
+def test_enrollment_embedding_without_presence_only_for_enrollment(tmp_path, field):
+    # A fully valid non-enrollment package passes the package schema and the Store path.
+    normal = normal_person_package()
+    assert _errors(normal, tmp_path) == []
+    body = b"x"
+    normal["evidence"][0]["metadata"]["size_bytes"] = 1
+    normal["evidence"][0]["metadata"]["sha256"] = "sha256:" + hashlib.sha256(body).hexdigest()
+    assert new_store(tmp_path).accept(copy.deepcopy(normal), {"evidence_0": body})[0] == 201
+    # Delete only that one field from the one embedding: refused, at that embedding.
+    del normal["embeddings"][0][field]
+    errors = _errors(normal, tmp_path)
+    assert errors and all(list(e.path) == ["embeddings", 0] and field in e.message for e in errors)
+    with pytest.raises(ValidationError):
+        new_store(tmp_path).accept(normal, {"evidence_0": body})
+    # The embedding schema alone refuses it too.
+    with pytest.raises(ValidationError):
+        validator("embedding.schema.json").validate(normal["embeddings"][0])
+    # Enrollment form: session id instead; presence_id is refused there.
+    enrolled = example()["embeddings"][0]
+    validator("embedding.schema.json").validate(enrolled)
+    with pytest.raises(ValidationError):
+        validator("embedding.schema.json").validate(dict(enrolled, presence_id=str(uuid.uuid4())))
+
+
+def test_enrollment_store_duplicate_and_conflict(tmp_path):
     ok = example()
     store = new_store(tmp_path)
     assert store.accept(ok, example_parts(ok))[0] == 201
     assert store.accept(ok, example_parts(ok))[0] == 200
     ok["observation"]["enrollment"]["slots"] = ["front"]
     assert store.accept(ok, example_parts(ok))[0] == 409
-    # Normal embedding with presence_id and use_case_id still validates alone.
-    normal = copy.deepcopy(example()["embeddings"][0])
-    normal["presence_id"] = str(uuid.uuid4())
-    normal["use_case_id"] = "identity-1"
-    validator("embedding.schema.json").validate(normal)
 
 
 def test_live_messages():

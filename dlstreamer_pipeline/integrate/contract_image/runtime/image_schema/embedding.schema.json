@@ -2,10 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:sentry:cv:embedding:7.0:draft",
   "title": "Sentry V7 selected embedding",
-  "description": "presence_id and use_case_id are required for every embedding except those of a face_enrollment observation; delivery-agent-package.schema.json enforces this per observation event_type.",
+  "description": "presence_id and use_case_id are required for every embedding except those of a face_enrollment observation, which carry enrollment_session_id instead (and neither of the two). delivery-agent-package.schema.json ties each form to the observation event_type.",
   "type": "object", "additionalProperties": false,
   "required": ["schema_version", "embedding_id", "observation_id", "evidence_id", "profile_id", "kind", "vector", "captured_at", "source_frame_id", "model_id", "model_version", "preprocessing_id", "normalization"],
+  "oneOf": [
+    {"required": ["presence_id", "use_case_id"], "properties": {"enrollment_session_id": false}},
+    {"required": ["enrollment_session_id"], "properties": {"presence_id": false, "use_case_id": false}}
+  ],
   "properties": {
+    "enrollment_session_id": {"type": "string", "format": "uuid"},
     "schema_version": {"const": "7.0"},
     "embedding_id": {"type": "string", "format": "uuid"},
     "observation_id": {"type": "string", "format": "uuid"},

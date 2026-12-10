@@ -35,7 +35,7 @@
   "allOf": [
     {
       "if": {"properties": {"observation": {"properties": {"event_type": {"const": "face_enrollment"}}, "required": ["event_type"]}}, "required": ["observation"]},
-      "then": {"properties": {"embeddings": {"items": {"properties": {"kind": {"const": "face"}, "profile_id": {"const": "adaface-ir101-v18.1"}}}}}},
+      "then": {"properties": {"embeddings": {"items": {"required": ["enrollment_session_id"], "properties": {"kind": {"const": "face"}, "profile_id": {"const": "adaface-ir101-v18.1"}}}}}},
       "else": {"properties": {"embeddings": {"items": {"required": ["presence_id", "use_case_id"]}}}}
     }
   ],
