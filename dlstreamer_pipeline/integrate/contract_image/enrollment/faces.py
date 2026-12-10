@@ -4,6 +4,7 @@ Inference only on GPU or NPU: every device comes from an environment variable (o
 Pure alignment helpers come from face_gate (identical face chips as the live clear-face gate).
 """
 import os
+import re
 
 import cv2
 import numpy as np
@@ -18,10 +19,13 @@ MIN_SCORE = 0.5
 JPEG_QUALITY = 88  # v8_events.py:389 _evidence
 
 
+_DEVICE_RE = re.compile(r"^(GPU|NPU)(\.\d+)?$", re.I)
+
+
 def _device(arg, env, default):
     d = (arg or os.getenv(env, default)).strip()
-    if d.upper().split(".", 1)[0] == "CPU" or not d:
-        raise ValueError(f"{env}: model inference on CPU is not allowed (got {d!r})")
+    if not _DEVICE_RE.match(d):
+        raise ValueError(f"{env}: only plain GPU[.n] or NPU[.n] allowed, never CPU/AUTO/HETERO/MULTI (got {d!r})")
     return d
 
 

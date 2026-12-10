@@ -63,6 +63,20 @@ def test_refuses_cpu():
             EnrollmentModels(SCRFD, WHENET, ADA, **kw)
 
 
+@pytest.mark.parametrize("dev", ["AUTO", "AUTO:GPU,CPU", "HETERO:GPU,CPU", "MULTI:CPU,GPU", "BATCH:CPU(4)", "cpu", ""])
+def test_refuses_composite_devices(dev, monkeypatch):
+    monkeypatch.setenv("ENROLL_EMBED_DEVICE", "GPU")
+    from enrollment.faces import _device
+    with pytest.raises(ValueError):
+        _device(dev, "ENROLL_X_DEVICE", "GPU") if dev else _device(" ", "ENROLL_X_DEVICE", "GPU")
+
+
+@pytest.mark.parametrize("dev", ["GPU", "GPU.0", "NPU", "npu.1"])
+def test_accepts_plain_devices(dev):
+    from enrollment.faces import _device
+    assert _device(dev, "ENROLL_X_DEVICE", "GPU") == dev
+
+
 def test_refuses_cpu_env(monkeypatch):
     monkeypatch.setenv("ENROLL_EMBED_DEVICE", "CPU")
     with pytest.raises(ValueError):
