@@ -27,6 +27,7 @@ class DesiredCamera:
     fps: float
     config: dict[str, Any] = field(default_factory=dict)
     name: str | None = None
+    enrollment: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -137,4 +138,5 @@ class DesiredStateValidator:
             config={"v8": {"deployment_id": root["deployment_id"],
                            "config_revision": root["revision"],
                            "bindings": bindings, "geometry": item.get("geometry") or {}}},
+            enrollment=item.get("enrollment"),
         )

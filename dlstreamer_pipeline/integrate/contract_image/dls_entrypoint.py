@@ -19,8 +19,9 @@
    reports this one rejected; it is not tried again until the desired state changes.
 6. Face enrollment sessions (enrollment_manager.py, design 5.1 / 5.2; FACE_ENROLLMENT=1, default off: a desired state
    with an `enrollment` block is then rejected, face_enrollment_disabled). A camera with a session is left out of the
-   cameras file (a per-camera remove; the active file a crash-restarted worker uses leaves it out too); the separate
-   enrollment process starts once the engine confirmed that file, and when the session ends (or a revision drops /
+   cameras file (a per-camera remove; a full worker start begins with every camera, then removes it the same way).
+   A worker restart ends enrollment before the replacement opens the stream. The separate process starts once the
+   engine confirmed that file, and when the session ends (or a revision drops /
    changes it, or it runs past expires_at + 240 s) the camera is written back under _APPLY and confirmed like a
    revision. Health shows the camera `enrolling` / enrollment_session meanwhile. The whole desired-state reload holds
    _APPLY, so putting a camera back never interleaves with a revision being written and applied.
@@ -64,19 +65,21 @@ def _write_whole(path, data):
     os.replace(tmp, path)
 
 
-def _confirmation(files, sha, timeout):
+def _confirmation(files, sha, timeout, *, not_before=0.0):
     """The engine's answer for this cameras file (sha256), from <file>.applied.json next to the file it watches."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while True:
         for f in files:
             try:
                 answer = json.loads(f.with_name(f.name + ".applied.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if answer.get("sha") == sha:
+            if answer.get("sha") == sha and answer.get("at", 0) >= not_before:
                 return answer
-        time.sleep(0.5)
-    return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(0.5, remaining))
 
 
 def _apply_per_camera(self, desired, plan):
@@ -84,6 +87,7 @@ def _apply_per_camera(self, desired, plan):
         sup = self.supervisor
         generated = Path(self.args.generated_dir) / "cameras.generated.json"
         active = generated.with_name("cameras.active.json")  # the last valid revision (a crash-restarted worker watches it)
+        written_at = generated.stat().st_mtime
         new = generated.read_bytes()
         good = active.read_bytes() if active.exists() else None
         if good is not None:
@@ -91,7 +95,9 @@ def _apply_per_camera(self, desired, plan):
         with self.state.lock:  # readiness lists the cameras the engine runs now (a removed one is gone at once);
             old_plan = self.state.plan  # the revision itself is reported only after every camera confirmed it
             self.state.plan = plan.to_dict()
-        answer = _confirmation((generated, active), hashlib.sha256(new).hexdigest(), CONFIRM_SECONDS)
+        mgr = getattr(sup, "_enrollment", None)
+        answer = _confirmation((generated, active), hashlib.sha256(new).hexdigest(), CONFIRM_SECONDS,
+                               not_before=written_at if mgr is not None and mgr.enabled else 0.0)
         if answer is None or not answer.get("ok"):
             with self.state.lock:
                 self.state.plan = old_plan
@@ -109,7 +115,7 @@ def _apply_per_camera(self, desired, plan):
             sup._last_good = (desired, plan, active)
             sup._failed_hash = None
         sup.expected_camera_ids = tuple(c.camera_id for c in desired.cameras)  # startup admission: current cameras
-        _enrollment_after_apply(desired)
+        _enrollment_after_apply(desired, released=True)
     log.info("revision applied per camera by the running worker (confirmed by every camera)",
              extra={"event": "desired_state_applied_per_camera", "revision": desired.revision})
 
@@ -127,13 +133,15 @@ def _write_worker_config(desired, path):
     if mgr is None:
         return _original_write_worker_config(desired, path)
     wanted = mgr.sessions_for(desired)  # ValueError: rejected, the last valid revision stays
+    if not mgr.enabled:
+        return _original_write_worker_config(desired, path)
     mgr.prepare(desired, wanted)  # sessions this revision drops stop before the engine gets their camera back
     return _original_write_worker_config(mgr.filter(desired), path)
 
 
-def _enrollment_after_apply(desired, released=False):
+def _enrollment_after_apply(desired, *, released=False):
     mgr = getattr(supervisor, "_enrollment", None)
-    if mgr is None:
+    if mgr is None or not mgr.enabled:
         return
     try:
         mgr.after_apply(desired, released=released)
@@ -161,8 +169,11 @@ _original_try_reload = supervisor.DesiredStateReloader._try_reload
 def _try_reload(self):
     """Write-and-apply of a revision in one piece under _APPLY (the enrollment manager writes the cameras file under
     the same lock when it puts a camera back)."""
-    with _APPLY:
-        return _original_try_reload(self)
+    mgr = getattr(self.supervisor, "_enrollment", None)
+    if mgr is not None and mgr.enabled:
+        with _APPLY:
+            return _original_try_reload(self)
+    return _original_try_reload(self)
 
 
 supervisor.DesiredStateReloader._try_reload = _try_reload
@@ -202,10 +213,17 @@ def _start_or_replace(self, desired, plan, cameras_file):
     if getattr(self, "_failed_hash", None) == desired.content_hash and getattr(self, "_last_good", None) is not None:
         raise RuntimeError("this desired-state revision already failed to start; keeping the last valid revision")
     previous = getattr(self, "_last_good", None)
+    mgr = getattr(self, "_enrollment", None)
+    if mgr is not None and mgr.enabled:
+        mgr.abort_for_worker_restart()
     if self.process is not None:
         log.info("stopping the running worker before the new revision starts",
                  extra={"event": "worker_stopping_for_revision", "revision": desired.revision})
         _stop_worker(self)
+    handover = mgr.filter(desired) if mgr is not None and mgr.enabled else desired
+    if mgr is not None and mgr.enabled:
+        # Startup admission needs one initialized camera. The filtered file is written only after startup.
+        _original_write_worker_config(desired, Path(cameras_file))
     try:
         _start(self, desired, plan, cameras_file)
     except Exception:
@@ -214,7 +232,7 @@ def _start_or_replace(self, desired, plan, cameras_file):
             log.error("new revision did not start; restarting the last valid revision",
                       extra={"event": "worker_restoring_last_valid", "revision": previous[0].revision})
             try:
-                _start(self, *previous)
+                _restore_worker(self, previous)
             except Exception:  # noqa: BLE001
                 log.exception("last valid revision did not restart", extra={"event": "worker_restore_failed"})
         raise
@@ -222,14 +240,29 @@ def _start_or_replace(self, desired, plan, cameras_file):
     shutil.copyfile(cameras_file, active)
     self._last_good = (desired, plan, active)
     self._failed_hash = None
-    _enrollment_after_apply(desired, released=True)  # this worker started without the enrolling camera
+    if len(handover.cameras) != len(desired.cameras):
+        _original_write_worker_config(handover, Path(cameras_file))
+        _write_whole(active, Path(cameras_file).read_bytes())
+    _enrollment_after_apply(desired, released=len(handover.cameras) == len(desired.cameras))
+
+
+def _restore_worker(sup, last):
+    desired, plan, active = last
+    mgr = getattr(sup, "_enrollment", None)
+    if mgr is not None and mgr.enabled:
+        mgr.abort_for_worker_restart()
+        _original_write_worker_config(desired, active)
+        _write_whole(mgr.generated, active.read_bytes())
+    _start(sup, desired, plan, active)
+    if mgr is not None and mgr.enabled:
+        mgr.after_apply(desired, released=True)
 
 
 def _restart_dead_workers(sup, stop_event):
     backoff = 5.0
     while not stop_event.wait(5):
         proc, last = sup.process, getattr(sup, "_last_good", None)
-        if proc is None or proc.poll() is None or last is None:
+        if (proc is not None and proc.poll() is None) or last is None:
             if proc is not None and proc.poll() is None:
                 backoff = 5.0
             continue
@@ -242,14 +275,14 @@ def _restart_dead_workers(sup, stop_event):
         if stopping:
             continue
         log.error("camera worker exited on its own; restarting the last valid revision",
-                  extra={"event": "worker_exited_restarting", "exit_code": proc.returncode, "revision": last[0].revision,
+                  extra={"event": "worker_exited_restarting", "exit_code": proc.returncode if proc is not None else None, "revision": last[0].revision,
                          "backoff_seconds": backoff})
         if stop_event.wait(backoff):
             return
         try:
             with _APPLY:
                 if sup.process is proc:  # no new revision was applied meanwhile
-                    _start(sup, *last)
+                    _restore_worker(sup, last)
             backoff = 5.0
         except Exception:  # noqa: BLE001
             log.exception("worker restart failed", extra={"event": "worker_restart_failed"})
@@ -263,9 +296,10 @@ def _init(self, *a, **k):
     _original_supervisor_init(self, *a, **k)
     supervisor._live_supervisor = self  # for _write_worker_config
     self._enrollment = supervisor._enrollment = EnrollmentManager(
-        Path(self.state.desired_state_path), Path(self.generated_dir), apply_lock=_APPLY, confirm=_confirmation,
+        Path(self.generated_dir), apply_lock=_APPLY, confirm=_confirmation,
         write_whole=_write_whole, write_config=_original_write_worker_config, confirm_seconds=CONFIRM_SECONDS)
-    self._enrollment.start()
+    if self._enrollment.enabled:
+        self._enrollment.start()
     self._watch_stop = threading.Event()
     threading.Thread(target=_restart_dead_workers, args=(self, self._watch_stop), daemon=True,
                      name="worker-restarter").start()
@@ -281,6 +315,7 @@ def _stop_worker(self):
 
 def _stop(self):
     """Shutdown (V8 main): the enrollment process too. A worker replaced for a new revision uses _stop_worker."""
+    self._watch_stop.set()
     mgr = getattr(self, "_enrollment", None)
     if mgr is not None:
         mgr.stop()

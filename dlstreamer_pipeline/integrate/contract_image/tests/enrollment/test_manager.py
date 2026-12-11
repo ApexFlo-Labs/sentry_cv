@@ -2,6 +2,7 @@
 camera comes back. Pure: temp dirs, a fake engine thread that answers <cameras file>.applied.json for every cameras
 file it sees, the real DesiredStateReloader / dls_entrypoint wrappers, fake session processes (process_cmd hook).
 The worker start is replaced by a `sleep` process; nothing touches /tmp/sentinel or /configs."""
+import dataclasses
 import datetime
 import hashlib
 import json
@@ -90,8 +91,9 @@ class FakeEngine(threading.Thread):
 
 
 class Rig:
-    def __init__(self, tmp, monkeypatch, enabled=True, started=None, engine_delay=0.0, env=None):
-        self.tmp = tmp
+    def __init__(self, tmp, monkeypatch, enabled=True, started=None, engine_delay=0.0, env=None, cams=CAMS):
+        self.tmp, self.cams = tmp, cams
+        self.starts = []  # (time, camera ids in the file the worker started from)
         for k, v in {"FACE_ENROLLMENT": "1" if enabled else "0", "ENROLL_STATE_DIR": str(tmp / "enroll"),
                      "ENROLL_TICK_SECONDS": "0.05", "ENROLL_RETURN_RETRY_SECONDS": "0.5",
                      "APEXFABRIC_STATE_ROOT": str(tmp / "state"),
@@ -113,6 +115,10 @@ class Rig:
         self.workers = []
 
         def fake_start(sup, desired, plan, cameras_file):  # V8 start_or_replace: a stand-in worker process
+            started_with = ids(cameras_file)
+            self.starts.append((time.time(), started_with))
+            if not started_with:  # V8 startup admission: one camera must initialize
+                raise RuntimeError("no camera pipeline completed initialization before the startup deadline")
             proc = subprocess.Popen(["sleep", "300"])
             self.workers.append(proc)
             sup.process = proc
@@ -152,7 +158,7 @@ class Rig:
 
     def desired(self, revision, enroll=None):
         cams = []
-        for cam in CAMS:
+        for cam in self.cams:
             item = {"camera_id": cam, "fps": 8, "source": f"file:{self.secrets / (cam + '.url')}",
                     "bindings": [{"app": "people_counting", "geometry_ids": [], "object_types": ["person"],
                                   "scope": "full_frame", "use_case_id": f"pc-{cam}"}]}
@@ -195,10 +201,10 @@ class Rig:
 def rig(tmp_path, monkeypatch):
     rigs = []
 
-    def make(**kw):
+    def make(first=None, **kw):
         r = Rig(tmp_path, monkeypatch, **kw)
         rigs.append(r)
-        assert r.apply(1) is None  # first revision: full worker start, every camera
+        assert r.apply(1, first) is None  # first revision: full worker start
         return r
     yield make
     for r in rigs:
@@ -251,6 +257,7 @@ def test_start_waits_for_engine_release(rig):
     mgr.prepare(desired, mgr.sessions_for(desired))  # cam-01's session: block gone -> stopped
     dls._original_write_worker_config(mgr.filter(desired), r.generated)
     assert ids(r.generated) == ["cam-01"]
+    dls._write_whole(r.active, r.generated.read_bytes())
     mgr.after_apply(desired)
     marker2 = r.tmp / f"proc-{block2['session_id']}.started"
     time.sleep(1.0)
@@ -258,7 +265,7 @@ def test_start_waits_for_engine_release(rig):
     acked_at = time.time()
     raw = r.generated.read_bytes()
     r.generated.with_name(r.generated.name + ".applied.json").write_text(
-        json.dumps({"sha": hashlib.sha256(raw).hexdigest(), "ok": True}))
+        json.dumps({"sha": hashlib.sha256(raw).hexdigest(), "ok": True, "at": acked_at}))
     assert wait_for(marker2.exists)
     assert float(marker2.read_text()) >= acked_at
 
@@ -446,3 +453,191 @@ def test_stop_kills_running_session(rig):
     proc = r.mgr._sessions["cam-01"].proc
     r.sup.stop()
     assert proc.poll() is not None
+
+
+@pytest.mark.parametrize("cams", [CAMS, ("cam-01",)], ids=["two_cameras", "one_camera"])
+def test_full_restart_first_desired_with_block(rig, cams):
+    """Finding 1: a block in the very first desired state (boot, no previous revision), also on a one-camera
+    deployment: the worker starts with every camera (admission), then the camera is removed per camera and the
+    session starts only after the engine confirmed that removal; health says enrolling."""
+    block = new_block()
+    r = rig(first={"cam-01": block}, cams=cams, engine_delay=0.5)
+    assert r.state.active_revision == 1 and r.state.latest_error == ""
+    assert r.starts[0][1] == list(cams)
+    assert ids(r.generated) == [c for c in cams if c != "cam-01"]
+    assert ids(r.active) == ids(r.generated)
+    marker = r.tmp / f"proc-{block['session_id']}.started"
+    assert wait_for(marker.exists)
+    sha = hashlib.sha256(r.generated.read_bytes()).hexdigest()
+    assert float(marker.read_text()) >= r.engine.acks[sha]
+    assert sie._camera_operational_status(r.tmp / "state" / "metrics", "cam-01", time.time())["state"] == "enrolling"
+
+
+def test_full_restart_later_revision_with_block(rig):
+    """Full-restart path on a later revision (worker not running -> start_or_replace) with a block."""
+    r = rig()
+    with r.state.lock:
+        r.state.worker_running = False  # forces the full-restart path
+    block = new_block()
+    assert r.apply(2, {"cam-01": block}) is None
+    assert r.starts[-1][1] == list(CAMS)
+    assert ids(r.generated) == ["cam-02"]
+    assert wait_for(lambda: (r.tmp / f"proc-{block['session_id']}.started").exists())
+
+
+def test_new_desired_file_during_confirmation(rig):
+    """Finding 2: management writes a new desired file while the revision waits for the engine. The camera then
+    runs its session (blocks cached from validation, no re-read) - never out of the engine with no session."""
+    r = rig(engine_delay=1.5)
+    block = new_block()
+    r.desired_path.write_text(json.dumps(r.desired(2, {"cam-01": block})))
+    t = threading.Thread(target=r.reloader._try_reload)
+    t.start()
+    time.sleep(0.5)
+    r.desired_path.write_text(json.dumps(r.desired(3, {"cam-01": block, "cam-02": new_block()})))  # rejected later
+    t.join(10)
+    assert r.state.active_revision == 2
+    assert wait_for(lambda: any(c[1] == block["session_id"] for c in r.cmds))
+    assert r.apply(4, {"cam-01": block, "cam-02": new_block()})  # the next file is rejected: session runs on
+    assert r.mgr.camera_state("cam-01") is not None and ids(r.generated) == ["cam-02"]
+
+
+def test_camera_out_without_session_comes_back(rig):
+    """Finding 2 safety net: a camera missing from the engine's file with no session is put back."""
+    r = rig()
+    desired = r.reloader.validator.load(r.desired_path)
+    dls._original_write_worker_config(dataclasses.replace(desired, cameras=desired.cameras[1:]), r.generated)
+    assert ids(r.generated) == ["cam-02"]
+    assert wait_for(lambda: r.confirmed_with("cam-01"))
+    assert r.cmds == []
+
+
+def test_disabled_file_change_between_load_and_write_not_rejected(rig, monkeypatch):
+    """Finding 3: FACE_ENROLLMENT=0 and the desired file changes between the validator's read and the cameras
+    file write: applied as before, no rejection."""
+    r = rig(enabled=False)
+    load = r.reloader.validator.load
+
+    def racing_load(path):
+        desired = load(path)
+        Path(path).write_text(json.dumps(r.desired(3)))  # management writes the next revision meanwhile
+        return desired
+    monkeypatch.setattr(r.reloader.validator, "load", racing_load)
+    before = r.state.rejected_count
+    assert r.apply(2) is None
+    assert r.state.rejected_count == before and r.state.active_revision == 2
+    assert ids(r.generated) == ["cam-01", "cam-02"]
+
+
+def test_stop_racing_launch_leaves_no_process(rig):
+    """Finding 4: stop() while a launch is in flight leaves no running enrollment process."""
+    r = rig()
+    stopper = []
+    base = r.mgr.process_cmd
+
+    def cmd(camera, session):  # stop() starts while _launch holds the lock, between the check and Popen
+        t = threading.Thread(target=r.mgr.stop)
+        t.start()
+        stopper.append(t)
+        time.sleep(0.2)
+        return base(camera, session)
+    r.mgr.process_cmd = cmd
+    block = new_block()
+    assert r.apply(2, {"cam-01": block}) is None
+    assert wait_for(lambda: stopper)
+    stopper[0].join(20)
+    s = r.mgr._sessions.get("cam-01")
+    assert s is not None and s.proc is not None and s.proc.poll() is not None
+    out = subprocess.run(["pgrep", "-f", f"proc-{block['session_id']}"], capture_output=True)
+    assert out.returncode == 1
+
+
+def test_launch_after_stop_starts_nothing(rig):
+    r = rig(engine_delay=1.0)
+    block = new_block()
+    r.mgr._stop.set()  # stop() already ran
+    assert r.apply(2, {"cam-01": block}) is None
+    s = r.mgr._sessions["cam-01"]
+    r.mgr._launch(s)
+    assert s.proc is None and r.cmds == []
+
+
+def test_disabled_block_cannot_be_hidden_by_next_revision(rig, monkeypatch):
+    r = rig(enabled=False)
+    load = r.reloader.validator.load
+
+    def racing_load(path):
+        desired = load(path)
+        Path(path).write_text(json.dumps(r.desired(3)))
+        return desired
+
+    monkeypatch.setattr(r.reloader.validator, "load", racing_load)
+    assert "face_enrollment_disabled" in r.apply(2, {"cam-01": new_block()})
+    assert r.state.active_revision == 1
+
+
+def test_old_release_ack_cannot_start_one_camera_session(rig):
+    r = rig(cams=("cam-01",), engine_delay=1.5)
+    r.engine.stop_event.set()
+    r.engine.join(3)
+    ack = r.generated.with_name(r.generated.name + ".applied.json")
+    empty = json.dumps({"cameras": []}, indent=2).encode()
+    sha = hashlib.sha256(empty).hexdigest()
+    ack.write_text(json.dumps({"sha": sha, "ok": True, "at": time.time() - 10}))
+    with r.state.lock:
+        r.state.worker_running = False
+    block = new_block()
+    assert r.apply(2, {"cam-01": block}) is None
+    assert r.generated.read_bytes() == empty
+    session = r.mgr._sessions["cam-01"]
+    r.mgr._start_pending(session)
+    assert not r.cmds
+    ack.write_text(json.dumps({"sha": sha, "ok": False, "at": time.time()}))
+    r.mgr._start_pending(session)
+    assert not r.cmds
+    ack.write_text(json.dumps({"sha": sha, "ok": True, "at": time.time()}))
+    assert wait_for(lambda: r.cmds)
+
+
+def test_single_camera_worker_recovery_ends_session_before_opening_stream(rig, monkeypatch):
+    block = new_block()
+    r = rig(first={"cam-01": block}, cams=("cam-01",))
+    assert wait_for(lambda: r.cmds)
+    enrollment = r.mgr._sessions["cam-01"].proc
+    assert ids(r.active) == []
+    old = r.sup.process
+    old.kill()
+    old.wait(5)
+    start = dls._start
+
+    def check_exclusive_ownership(*args):
+        assert enrollment.poll() is not None
+        return start(*args)
+
+    monkeypatch.setattr(dls, "_start", check_exclusive_ownership)
+    with dls._APPLY:
+        dls._restore_worker(r.sup, r.sup._last_good)
+    assert r.sup.process is not old
+    assert r.starts[-1][1] == ["cam-01"]
+    assert r.ended()[block["session_id"]]["reason"] == "worker_restart"
+
+
+def test_camera_return_retries_after_files_already_include_camera(rig, monkeypatch):
+    r = rig()
+    block = new_block()
+    assert r.apply(2, {"cam-01": block}) is None
+    assert wait_for(lambda: r.cmds)
+    confirm = r.mgr.confirm
+    attempted = []
+
+    def fail_first(files, sha, timeout, **kwargs):
+        attempted.append(sha)
+        if len(attempted) == 1:
+            return {"ok": False}
+        return confirm(files, sha, timeout, **kwargs)
+
+    monkeypatch.setattr(r.mgr, "confirm", fail_first)
+    r.mgr._stop_session(r.mgr._sessions["cam-01"], "cancelled", "operator_cancelled")
+    assert wait_for(lambda: len(attempted) >= 2 and not r.mgr._return_due)
+    assert attempted[0] == attempted[1]
+    assert r.confirmed_with("cam-01")

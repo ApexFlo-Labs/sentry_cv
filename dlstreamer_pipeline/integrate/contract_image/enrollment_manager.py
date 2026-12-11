@@ -64,7 +64,7 @@ def _camera_ids(path):
 class Session:
     """One session on one camera. proc is None while it waits for the engine to release the camera."""
 
-    def __init__(self, camera, block, desired, status_file, sha, released):
+    def __init__(self, camera, block, desired, status_file, sha, release_since):
         self.camera = camera
         self.camera_id = camera.camera_id
         self.session_id = block["session_id"]
@@ -74,8 +74,9 @@ class Session:
         self.deployment_id = desired.deployment_id
         self.config_revision = desired.revision
         self.status_file = status_file
-        self.sha, self.released = sha, released
-        self.since = time.time()
+        self.sha = sha  # the cameras file without this camera; the process starts once the engine confirmed it
+        self.since = time.monotonic()
+        self.release_since = release_since
         self.proc = None
         self.started_at = None
         self.term_at = None
@@ -84,10 +85,9 @@ class Session:
 
 
 class EnrollmentManager:
-    def __init__(self, desired_path, generated_dir, state_dir=None, enabled=None, *, apply_lock=None, confirm=None,
+    def __init__(self, generated_dir, state_dir=None, enabled=None, *, apply_lock=None, confirm=None,
                  write_whole=None, write_config=None, confirm_seconds=60.0, kill_after=None, kill_wait=None,
                  retry_seconds=None, tick=None):
-        self.desired_path = Path(desired_path)
         self.generated = Path(generated_dir) / "cameras.generated.json"
         self.active = self.generated.with_name("cameras.active.json")
         self.state_dir = Path(state_dir or os.environ.get("ENROLL_STATE_DIR", "/tmp/sentinel/enrollment"))
@@ -108,6 +108,8 @@ class EnrollmentManager:
         self._desired = None  # the last applied desired state (unfiltered)
         self._ended = {}
         self._return_due, self._next_return = False, 0.0
+        self._next_check = 0.0
+        self._return_unconfirmed = False
         self._stop = threading.Event()
         self._thread = None
 
@@ -142,14 +144,7 @@ class EnrollmentManager:
 
     # ---- desired state -----------------------------------------------------------------------------------------
     def _blocks(self, desired):
-        """{camera_id: block} from the raw desired file, or None when the file is no longer this desired state."""
-        try:
-            raw = self.desired_path.read_bytes()
-            if hashlib.sha256(raw).hexdigest() != desired.content_hash:
-                return None
-            return {c["camera_id"]: dict(c["enrollment"]) for c in json.loads(raw)["cameras"] if c.get("enrollment")}
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
+        return {c.camera_id: c.enrollment for c in desired.cameras if c.enrollment is not None}
 
     def _wanted(self, blocks, now):
         live = {s.session_id for s in self._sessions.values()}
@@ -160,8 +155,6 @@ class EnrollmentManager:
         """Validated enrollment blocks of this desired state that should run: {camera_id: {session_id, expires_at}}.
         ValueError (the reloader keeps the last valid revision) when invalid."""
         blocks = self._blocks(desired)
-        if blocks is None:
-            raise ValueError("desired state changed while it was read; it is read again on the next poll")
         if blocks and not self.enabled:
             raise ValueError("face_enrollment_disabled: the desired state has an enrollment block but face "
                              "enrollment is off on this image (FACE_ENROLLMENT=0)")
@@ -179,7 +172,7 @@ class EnrollmentManager:
 
     def _out(self, desired):
         with self._lock:
-            return set(self._wanted(self._blocks(desired) or {}, time.time())) | set(self._sessions)
+            return set(self._wanted(self._blocks(desired), time.time())) | set(self._sessions)
 
     def filter(self, desired):
         """The desired state without the cameras that are enrolling (or about to)."""
@@ -198,15 +191,24 @@ class EnrollmentManager:
         for s in drop:
             self._stop_session(s, "cancelled", "revision_changed")
 
-    def after_apply(self, desired, released=False):
-        """After the engine confirmed a revision (per-camera apply) or a worker started from its cameras file
-        (released=True: the camera was never in that engine). New sessions wait for the engine's confirmation
-        of the cameras file without their camera, then start (manager thread)."""
+    def abort_for_worker_restart(self):
+        """End sessions before a replacement engine can open their streams."""
+        with self._lock:
+            sessions = list(self._sessions.values())
+        for session in sessions:
+            self._stop_session(session, "failed", "worker_restart")
+
+    def after_apply(self, desired, *, released=False):
+        """After the engine confirmed a revision (per-camera apply), or after a worker started from the unfiltered
+        file and the filtered one was written for it (full restart). New sessions wait for the engine's
+        confirmation of the cameras file without their camera, then start (manager thread). A camera left out of
+        the file without a session is put back."""
         with self._lock:
             self._desired = desired
-            wanted = self._wanted(self._blocks(desired) or {}, time.time())
+            wanted = self._wanted(self._blocks(desired), time.time())
         self.prepare(desired, wanted)
         try:
+            release_since = 0.0 if released else self.generated.stat().st_mtime
             raw = self.generated.read_bytes()
             in_file = {c["camera_id"] for c in json.loads(raw)["cameras"]}
         except (OSError, ValueError, KeyError, TypeError):
@@ -217,7 +219,13 @@ class EnrollmentManager:
         cams = {c.camera_id: c for c in desired.cameras}
         with self._lock:
             for cam, block in wanted.items():
-                if cam in self._sessions or cam not in cams:
+                session = self._sessions.get(cam)
+                if session is not None:
+                    if session.proc is None and cam not in in_file:
+                        session.sha = sha
+                        session.release_since = release_since
+                    continue
+                if cam not in cams:
                     continue
                 if self._sessions:
                     log.error("another enrollment session is running; not started",
@@ -228,10 +236,14 @@ class EnrollmentManager:
                               extra={"event": "enrollment_start_skipped", "camera_id": cam})
                     continue
                 status = self.state_dir / f"status-{block['session_id']}.json"
-                self._sessions[cam] = Session(cams[cam], block, desired, status, sha, released)
+                self._sessions[cam] = Session(cams[cam], block, desired, status, sha, release_since)
                 log.info("enrollment session waiting for the engine to release the camera",
                          extra={"event": "enrollment_session_pending", "camera_id": cam,
                                 "session_id": block["session_id"], "expires_at": block["expires_at"]})
+            if released:
+                self._return_unconfirmed = False
+            if {c.camera_id for c in desired.cameras} - set(self._sessions) - in_file:
+                self._return_due, self._next_return = True, 0.0  # out of the engine with no session: back
 
     def camera_state(self, camera_id):
         with self._lock:
@@ -246,7 +258,7 @@ class EnrollmentManager:
         return [sys.executable, "-m", "enrollment", "--camera-id", camera.camera_id, "--source", camera.source,
                 "--session-id", session.session_id, "--expires-at", session.expires_at,
                 "--deployment-id", session.deployment_id, "--config-revision", str(session.config_revision),
-                "--fps", str(max(1, int(round(camera.fps)))), "--status-file", str(session.status_file)]
+                "--fps", str(max(1, int(os.environ.get("ENROLL_FPS", "8")))), "--status-file", str(session.status_file)]
 
     def _process_env(self):
         env = os.environ.copy()
@@ -255,7 +267,7 @@ class EnrollmentManager:
 
     def _launch(self, s):
         with self._lock:
-            if s.done or s.proc is not None:
+            if s.done or s.proc is not None or self._stop.is_set():  # stop() snapshots under this lock
                 return
             started = self._load("started.json")
             started[s.session_id] = {"camera_id": s.camera_id, "started_at": _iso(time.time())}
@@ -340,14 +352,21 @@ class EnrollmentManager:
         self._finish(s, proc.returncode)
 
     # ---- background work ---------------------------------------------------------------------------------------
-    def _confirmed(self, sha):
-        for f in (self.generated, self.active):
-            try:
-                if json.loads(f.with_name(f.name + ".applied.json").read_text(encoding="utf-8")).get("sha") == sha:
-                    return True
-            except (OSError, ValueError, AttributeError):
-                continue
-        return False
+    def _start_pending(self, session):
+        if not self.apply_lock.acquire(blocking=False):
+            return
+        try:
+            # The per-camera apply already waited for a fresh acknowledgement.
+            answer = self.confirm((self.generated, self.active), session.sha, 0,
+                                  not_before=session.release_since) if session.release_since else {"ok": True}
+            if answer and answer.get("ok"):
+                self._launch(session)
+            elif time.monotonic() - session.since > self.confirm_seconds:
+                log.error("the engine did not confirm releasing the camera; enrollment session not started",
+                          extra={"event": "enrollment_release_unconfirmed", "camera_id": session.camera_id})
+                self._stop_session(session, "failed", "engine_release_unconfirmed")
+        finally:
+            self.apply_lock.release()
 
     def _step(self):
         now = time.time()
@@ -359,12 +378,8 @@ class EnrollmentManager:
             if s.proc is None:
                 if now >= s.expires:
                     self._stop_session(s, "expired", "expired")
-                elif s.released or self._confirmed(s.sha):
-                    self._launch(s)
-                elif now - s.since > self.confirm_seconds:
-                    log.error("the engine did not confirm releasing the camera; enrollment session not started",
-                              extra={"event": "enrollment_release_unconfirmed", "camera_id": s.camera_id})
-                    self._stop_session(s, "failed", "engine_release_unconfirmed")
+                else:
+                    self._start_pending(s)
                 continue
             code = s.proc.poll()
             if code is not None:
@@ -379,8 +394,21 @@ class EnrollmentManager:
                 s.proc.terminate()
             elif s.term_at is not None and now >= s.term_at + self.kill_wait:
                 s.proc.kill()
+        if not self._return_due and now >= self._next_check:  # safety net: out of the engine, no session
+            self._next_check = now + self.retry_seconds
+            if self._missing():
+                self._return_due, self._next_return = True, 0.0
         if self._return_due and now >= self._next_return:
             self._return_cameras()
+
+    def _missing(self):
+        with self._lock:
+            desired = self._desired
+        if desired is None:
+            return set()
+        want = {c.camera_id for c in self.filter(desired).cameras}
+        files = [self.generated] + ([self.active] if self.active.exists() else [])
+        return set().union(*(want - (_camera_ids(f) or set()) for f in files))
 
     def _return_cameras(self):
         """Write the cameras file with every camera not in a session and wait for the engine to confirm it, under
@@ -395,17 +423,19 @@ class EnrollmentManager:
                 return
             target = self.filter(desired)
             want = {c.camera_id for c in target.cameras}
-            files = [self.generated] + ([self.active] if self.active.exists() else [])
-            if all(want <= (_camera_ids(f) or set()) for f in files):
+            if not self._return_unconfirmed and not self._missing():
                 self._return_due = False
                 return
+            self._return_unconfirmed = True
             self.write_config(target, self.generated)
+            written_at = self.generated.stat().st_mtime
             data = self.generated.read_bytes()
             if self.active.exists():
                 self.write_whole(self.active, data)
             answer = self.confirm((self.generated, self.active), hashlib.sha256(data).hexdigest(),
-                                  self.confirm_seconds) if self.confirm else None
+                                  self.confirm_seconds, not_before=written_at) if self.confirm else None
             if answer is not None and answer.get("ok"):
+                self._return_unconfirmed = False
                 self._return_due = False
                 log.info("camera back in the live engine (confirmed)",
                          extra={"event": "enrollment_camera_returned", "cameras": sorted(want)})
@@ -430,7 +460,7 @@ class EnrollmentManager:
     def stop(self):
         """Supervisor shutdown: stop a running session process (SIGTERM, SIGKILL after kill_wait). Its id stays in
         started.json, so the next start ends it as edge_restart."""
-        self._stop.set()
+        self._stop.set()  # before the snapshot: a later _launch sees it under the same lock and starts nothing
         with self._lock:
             procs = [s.proc for s in self._sessions.values()]
         for proc in procs:
