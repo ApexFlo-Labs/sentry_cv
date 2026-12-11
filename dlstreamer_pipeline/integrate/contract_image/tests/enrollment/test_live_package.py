@@ -18,7 +18,15 @@ from jsonschema import Draft202012Validator, FormatChecker
 from enrollment import live, package
 from enrollment.session import Session
 from enrollment.slots import Candidate, SLOTS, SlotBoard
-from test_contract_schemas import SCHEMAS, load, new_store
+from test_contract_schemas import load
+from test_v9_wire import SCHEMAS, V8HandoffScheduler
+from enrollment_store import EnrollmentStore
+from enrollment_handoff import EnrollmentHandoffServer
+from unittest.mock import patch
+
+
+def new_store(tmp_path):
+    return EnrollmentStore(SCHEMAS, tmp_path / "packages.jsonl", tmp_path / "status.json", None, 0, 0)
 
 SESSION = "11111111-1111-4111-8111-111111111111"
 LIVE = Draft202012Validator(load("enrollment-live.schema.json"), format_checker=FormatChecker())
@@ -83,6 +91,16 @@ class Server:
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
 
+    def submit(self, manifest, parts):
+        with patch("enrollment_handoff.socket_path", return_value=self.dir + "/cv.sock"):
+            scheduler = V8HandoffScheduler({}, self.path, Path(self.dir) / "status.json").start()
+            ingress = EnrollmentHandoffServer(scheduler)
+            try:
+                return package.submit(manifest, parts)
+            finally:
+                scheduler.close()
+                ingress.close()
+
     def close(self):
         self.srv.shutdown()
         self.srv.server_close()
@@ -114,7 +132,7 @@ def test_package_validates(tmp_path):
     for e in manifest["embeddings"]:
         assert "presence_id" not in e and "use_case_id" not in e
         assert e["enrollment_session_id"] == SESSION
-    assert manifest["evidence"][0]["metadata"]["source_frame_id"] == f"cam-07:enroll:{SESSION}:1000"
+    assert manifest["evidence"][0]["metadata"]["source_frame_id"] == package.source_frame_id(SESSION, 1000)
     assert manifest["evidence"][0]["metadata"]["width"] == 40
     status, ack = new_store(tmp_path).accept(manifest, parts)
     assert status == 201 and ack["status"] == "durable"
@@ -126,12 +144,12 @@ def test_each_crop_keeps_its_own_capture_time(tmp_path):
         c.captured_at = 1765360800.0 + 60 * i
     manifest, parts = package.build_package(make_session(), "cam-07", "north-yard", 21, cs,
                                             started_at=1765360800.0, ended_at=1765361340.0)
-    want = [f"2025-12-10T10:0{i}:00Z" for i in range(5)] + ["2025-12-10T10:09:00Z"]
+    want = [f"2025-12-10T10:0{i}:00.000Z" for i in range(5)] + ["2025-12-10T10:09:00.000Z"]
     assert [e["metadata"]["captured_at"] for e in manifest["evidence"]] == want
     assert [e["captured_at"] for e in manifest["embeddings"]] == want
     ob = manifest["observation"]
     assert (ob["started_at"], ob["ended_at"], ob["observed_at"]) == (
-        "2025-12-10T10:00:00Z", "2025-12-10T10:09:00Z", "2025-12-10T10:09:00Z")
+        "2025-12-10T10:00:00.000Z", "2025-12-10T10:09:00.000Z", "2025-12-10T10:09:00.000Z")
     assert new_store(tmp_path).accept(manifest, parts)[0] == 201
 
 
@@ -151,7 +169,7 @@ def test_submit_multipart_and_success(make_server, tmp_path):
     from email import message_from_bytes
 
     def reply(n, method, path):
-        assert (method, path) == ("POST", "/v1/packages")
+        assert (method, path) == ("POST", "/v9/packages")
         body = server.requests[-1][3]
         ctype = server.requests[-1][2]["Content-Type"]
         msg = message_from_bytes(b"Content-Type: " + ctype.encode() + b"\r\n\r\n" + body)
@@ -160,15 +178,15 @@ def test_submit_multipart_and_success(make_server, tmp_path):
         mf = json.loads(got.pop("manifest"))
         return store.accept(mf, got)
     server = make_server(reply)
-    assert package.submit(server.path, manifest, parts) == (201, True, "stored")
-    assert package.submit(server.path, manifest, parts) == (200, True, "duplicate")
+    assert server.submit(manifest, parts) == (201, True, "durable")
+    assert server.submit(manifest, parts) == (200, True, "duplicate")
 
 
 def test_submit_retries_then_gives_up(make_server):
     server = make_server(lambda n, m, p: (503, {"error": {"code": "busy", "retryable": True}}))
     manifest, parts = package.build_package(make_session(), "cam-07", "d", 1, candidates(6),
                                             started_at=1.0, ended_at=2.0)
-    assert package.submit(server.path, manifest, parts) == (503, False, "exhausted")
+    assert server.submit(manifest, parts) == (0, False, "delivery_handoff_exhausted")
     assert len(server.requests) == 6
     gaps = [b - a for a, b in zip(server.times, server.times[1:])]
     for got, want in zip(gaps, (0.25, 0.5, 1, 2, 4)):
@@ -179,7 +197,7 @@ def test_submit_no_retry_on_invalid_or_conflict(make_server):
     server = make_server(lambda n, m, p: (409, {"error": {"code": "package_id_conflict"}}))
     manifest, parts = package.build_package(make_session(), "cam-07", "d", 1, candidates(6),
                                             started_at=1.0, ended_at=2.0)
-    assert package.submit(server.path, manifest, parts) == (409, False, "conflict")
+    assert server.submit(manifest, parts) == (0, False, "delivery_handoff_exhausted")
     assert len(server.requests) == 1
 
 
@@ -187,7 +205,7 @@ def test_submit_503_not_retryable_stops(make_server):
     server = make_server(lambda n, m, p: (503, {"error": {"code": "x", "retryable": False}}))
     manifest, parts = package.build_package(make_session(), "cam-07", "d", 1, candidates(6),
                                             started_at=1.0, ended_at=2.0)
-    assert package.submit(server.path, manifest, parts) == (503, False, "not_retryable")
+    assert server.submit(manifest, parts) == (0, False, "delivery_handoff_exhausted")
     assert len(server.requests) == 1
 
 
@@ -198,17 +216,17 @@ def test_submit_bad_ack_not_retried(make_server):
            "sequences": [{"sequence": 1, "object_type": "observation",
                           "object_id": manifest["observation"]["observation_id"]}]}
     server = make_server(lambda n, m, p: (201, bad))
-    assert package.submit(server.path, manifest, parts) == (201, False, "bad_ack")
+    assert server.submit(manifest, parts) == (0, False, "delivery_handoff_exhausted")
     assert len(server.requests) == 1
     server2 = make_server(lambda n, m, p: (200, {}))
-    assert package.submit(server2.path, manifest, parts).reason == "bad_ack"
+    assert server2.submit(manifest, parts).reason == "delivery_handoff_exhausted"
 
 
 def test_preview_and_messages(make_server):
     server = make_server(lambda n, m, p: (202, {"lane": "up"}))
     lane = live.LiveLane(server.path, SESSION)
     msgs = [{"type": "enrollment_preview", "session_id": SESSION, "camera_id": "cam-07", "seq": 1,
-             "captured_at": "2026-12-10T10:00:00Z", "jpeg": base64.b64encode(jpeg()).decode()},
+             "captured_at": "2026-12-10T10:00:00.000Z", "jpeg": base64.b64encode(jpeg()).decode()},
             {"type": "enrollment_status", "session_id": SESSION, "camera_id": "cam-07", "seq": 2,
              "state": "capturing", "guidance": "ok", "face_box": None, "slots": []}]
     assert lane.send(msgs) is True and lane.lane_up
@@ -224,7 +242,7 @@ def test_preview_dropped_when_lane_down(make_server):
     lane = live.LiveLane(server.path, SESSION)
     server.close()
     msg = {"type": "enrollment_preview", "session_id": SESSION, "camera_id": "cam-07", "seq": 1,
-           "captured_at": "2026-12-10T10:00:00Z", "jpeg": "AAAA"}
+           "captured_at": "2026-12-10T10:00:00.000Z", "jpeg": "AAAA"}
     assert lane.send([msg]) is False
     assert lane.lane_up is False
     assert lane.send([msg]) is False  # never raises

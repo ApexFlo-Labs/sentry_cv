@@ -14,12 +14,14 @@ import cv2
 import numpy as np
 import pytest
 
-from enrollment import live
+from enrollment import ws_live
 from enrollment.__main__ import EXIT, make_submit, run_session
 from enrollment.package import SubmitResult
 from enrollment.session import FaceObs, Session
 from enrollment.slots import Gates, SlotBoard
-from test_contract_schemas import SCHEMAS
+from test_v9_wire import SCHEMAS, V8HandoffScheduler
+from enrollment_handoff import EnrollmentHandoffServer
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve()
 CI = HERE.parents[2]                   # contract_image
@@ -147,6 +149,7 @@ def synthetic_frames(fps=16):
     i = 0
     while True:
         time.sleep(1.0 / fps)
+        base[450:480, 910:940, 0] = i % 255
         yield base, i * int(1e9 / fps)
         i += 1
 
@@ -156,10 +159,17 @@ def make_session(sid, expires_in=60.0, idle=300.0):
 
 
 def run(agent_sock, session, models=None, frames=None, lane=None, **kw):
-    lane = lane or live.LiveLane(agent_sock, session.session_id, wait=1)
-    submit = make_submit(agent_sock, session, "cam-07", "north-yard", 21)
-    return run_session(frames or synthetic_frames(), models or StubModels(), lane, session, submit,
-                       time.monotonic, time.time, **kw)
+    lane = lane or ws_live.LiveLane(agent_sock, session.session_id, wait=1)
+    submit = make_submit(session, "cam-07", "north-yard", 21)
+    with patch("enrollment_handoff.socket_path", return_value=str(Path(agent_sock).with_name("cv.sock"))):
+        scheduler = V8HandoffScheduler({}, agent_sock, Path(agent_sock).with_name("handoff.json")).start()
+        ingress = EnrollmentHandoffServer(scheduler)
+        try:
+            return run_session(frames or synthetic_frames(), models or StubModels(), lane, session, submit,
+                               time.monotonic, time.time, **kw)
+        finally:
+            scheduler.close()
+            ingress.close()
 
 
 def assert_no_invalid(agent):
@@ -190,8 +200,7 @@ def test_fills_slots_and_finishes(agents, tmp_path):
         assert "presence_id" not in f["embedding"] and f["embedding"]["evidence_id"] == f["evidence"]["evidence_id"]
         bb = f["evidence"]["source_bbox_normalized"]
         assert 0 <= bb["x1"] < bb["x2"] <= 1 and 0 <= bb["y1"] < bb["y2"] <= 1
-        cap = datetime.datetime.strptime(f["evidence"]["captured_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=datetime.timezone.utc).timestamp()
+        cap = _utc(f["evidence"]["captured_at"])
         assert t0 - 1 <= cap <= time.time() + 1
     assert_no_invalid(a)
     statuses = a.messages("enrollment_status")
@@ -226,19 +235,19 @@ def test_expiry(agents, tmp_path):
     assert a.observations_stored() == []
 
 
-def test_lane_down_idle(agents, tmp_path, monkeypatch):
+def test_live_disconnect_retains_capture_until_expiry(agents, tmp_path, monkeypatch):
     monkeypatch.setenv("ENROLL_IDLE_SECONDS", "5")
     from enrollment.__main__ import idle_seconds
     a = agents()
     sid = str(uuid.uuid4())
-    session = make_session(sid, idle=idle_seconds())
+    session = make_session(sid, expires_in=7, idle=idle_seconds())
     threading.Timer(1.0, a.stop).start()
     t0 = time.monotonic()
     code = run(a.sock, session, status_file=tmp_path / "st.json")
-    assert code == EXIT["idle_timeout"] == 5
-    assert 5.5 <= time.monotonic() - t0 < 12
+    assert code == EXIT["expired"] == 4
+    assert 6.5 <= time.monotonic() - t0 < 12
     st = json.loads((tmp_path / "st.json").read_text())
-    assert (st["state"], st["reason"]) == ("expired", "idle_timeout")
+    assert (st["state"], st["reason"]) == ("expired", "expired")
 
 
 class TwoFaceModels(StubModels):
