@@ -44,7 +44,8 @@ sed -i "s#/home/admin1/chandana_optimization#/opt/dls-integrate/home/chandana_op
 rm -rf "$C/dlstreamer_pipeline" "$C/edge_app" "$C/models"
 
 echo "== 2. contract glue (copies only; every edit must match exactly once)"
-cp "$B/contract_glue.py" "$B/motion_gate.py" "$B/face_gate.py" "$B/scene_windows.py" "$B/usecase_gates.py" "$R/integrate/"
+cp "$B/contract_glue.py" "$B/motion_gate.py" "$B/face_gate.py" "$B/scene_windows.py" "$B/usecase_gates.py" \
+   "$B/face_profile.py" "$B/enrollment_handoff.py" "$R/integrate/"
 python3 "$B/apply_contract_patch.py" "$R/integrate"
 python3 "$B/t2_parity_patch.py" "$R/integrate"   # T2 parity functions (user decision 2026-11-24)
 python3 "$B/face_patch.py" "$R/integrate"        # WHENet pose + clear-face gate (user decision 2026-11-24)
@@ -57,7 +58,8 @@ python3 "$B/usecase_patch.py" "$R/integrate"     # use-case gates: fire/plates/f
 python3 "$B/shutdown_patch.py" "$R/integrate"    # clean stop: C on-demand frame threads stopped before the graph goes to NULL
 python3 "$B/live_models_patch.py" "$R/integrate"  # use-case model changes applied live in the camera process (no restart)
 python3 "$B/lazy_pixels_patch.py" "$R/integrate"  # a frame no longer held by the engine costs its pictures, not its events
-python3 "$B/review_fixes_patch.py" "$R/integrate" # whole-pipeline review fixes 2026-12-09 (F2-F26, B2-B9); always last
+python3 "$B/review_fixes_patch.py" "$R/integrate" # whole-pipeline review fixes 2026-12-09 (F2-F26, B2-B9)
+python3 "$B/v9_wire_patch.py" "$R/integrate"      # V9 wire fields and native face profile, applied after the V8 patches
 # Code the image never runs (review 2026-12-09: nothing imports it; the only dynamic loader, contract_glue.child, starts
 # model_server / handoff_host / event_worker_shm). Left out of the image; the build stops if anything still imports it.
 UNUSED="runtime_supervisor sysmon v8code/pipeline/multi_camera_gst v8code/pipeline/dls_secondary v8code/pipeline/tracking
@@ -76,14 +78,19 @@ done
 echo "left out of the image: $(echo $UNUSED | wc -w) unused files"
 mkdir -p "$C/dls/worker-root/services/worker" "$C/dls/runtime"
 cp "$B/worker_root/services/worker/stream_fleet_openvino.py" "$C/dls/worker-root/services/worker/"
-cp -r "$B/runtime/traffic_pilot_runtime" "$B/runtime/image_schema" "$B/dls_entrypoint.py" "$C/dls/runtime/"
-cp "$B/enrollment_manager.py" "$B/face_gate.py" "$C/dls/runtime/"
+cp -r "$B/runtime/traffic_pilot_runtime" "$B/runtime/image_schema_v9" "$B/dls_entrypoint.py" "$C/dls/runtime/"
+ln -s image_schema_v9 "$C/dls/runtime/image_schema"
+cp "$B/enrollment_manager.py" "$B/enrollment_handoff.py" "$B/face_gate.py" "$B/face_profile.py" "$C/dls/runtime/"
 mkdir -p "$C/dls/runtime/enrollment"
 cp "$B"/enrollment/*.py "$C/dls/runtime/enrollment/"
 for model in group_ingest/secmodels/traffic-v11/face/openvino/{scrfd_500m.onnx,adaface_ir101_int8.xml,adaface_ir101_int8.bin} \
              integrate/models/whenet_fp16.{xml,bin}; do
   [ -s "$R/$model" ] || { echo "missing enrollment model: $model"; exit 1; }
 done
+(cd "$C/dls" && sha256sum \
+    home/chandana_optimization/group_ingest/secmodels/traffic-v11/face/openvino/adaface_ir101_int8.{xml,bin} \
+    home/chandana_optimization/integrate/gatesc/cgates.c runtime/face_gate.py runtime/enrollment/faces.py \
+    runtime/face_profile.py) > "$C/dls/FACE_PROFILE_SHA256SUMS"
 
 echo "== 3. C parts (her build scripts' commands) against the base image's own libraries"
 if [ ! -f "$S/.done" ]; then

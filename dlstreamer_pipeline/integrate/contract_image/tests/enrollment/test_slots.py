@@ -20,7 +20,7 @@ def emb(seed):
 def cand(slot, seed, score=0.5, cid=None, embedding=None):
     _n[0] += 1
     return Candidate(
-        candidate_id=cid or f"c{_n[0]}", slot=slot, crop_jpeg=b"x",
+        candidate_id=cid or f"c{_n[0]}", slot=slot, crop_jpeg=f"jpeg{_n[0]}".encode(),
         chip=np.zeros((112, 112, 3), np.uint8),
         embedding=emb(seed) if embedding is None else embedding,
         yaw=0.0, pitch=0.0, roll=0.0, quality={}, score=score, frame_pts=_n[0])
@@ -45,7 +45,7 @@ def test_better_candidate_replaces_offered():
     assert b.offer(a) and b.offer(c)
     assert [s for s in b.state() if s["slot"] == "front"][0]["candidate_id"] == c.candidate_id
     assert not b.offer(cand("front", 3, 0.6))
-    assert b.approve(a.candidate_id) == "not_offered"
+    assert b.approve(a.candidate_id) == "unknown_candidate"
     assert b.approve("nope") == "unknown_candidate"
 
 
@@ -96,7 +96,7 @@ def test_rejected_picture_not_reoffered():
     a = cand("up", 1)
     b.offer(a)
     assert b.reject(a.candidate_id) is None
-    assert b.reject(a.candidate_id) == "not_offered"
+    assert b.reject(a.candidate_id) == "unknown_candidate"
     assert not b.offer(cand("up", 0, embedding=a.embedding.copy()))
     assert b.offer(cand("up", 2))
 
@@ -142,3 +142,37 @@ def test_gates_from_env(monkeypatch):
 def test_score_formula():
     assert S.score_for(0.8, 0.9, 25.0, 300, "front") == pytest.approx(0.35 * 0.8 + 0.25 * 0.9 + 0.25 + 0.15)
     assert S.score_for(0.1, 0.9, 50.0, 600, "left_60") == pytest.approx(0.35 * 0.9 + 0.25 * 0.9 + 0.25 + 0.15)
+
+
+def test_repeated_frame_or_jpeg_cannot_fill_another_position():
+    from dataclasses import replace
+
+    board = SlotBoard()
+    original = cand("front", 21)
+    assert board.offer(original)
+    assert board.approve(original.candidate_id) is None
+
+    other = cand("left_30", 22)
+    assert not board.offer(replace(other, frame_pts=original.frame_pts))
+    assert not board.offer(replace(other, crop_jpeg=original.crop_jpeg))
+    assert board.offer(other)
+
+
+def test_revoking_an_approved_front_crop_releases_only_its_position():
+    board = SlotBoard()
+    crops = [cand("front", seed) for seed in (10, 11, 12)]
+    for crop in crops:
+        assert board.offer(crop)
+        assert board.approve(crop.candidate_id) is None
+    assert not board.offer(cand("front", 13))
+    assert board.reject(crops[1].candidate_id) is None
+    new = cand("front", 14)
+    assert board.offer(new)
+    assert board.live_state()[0] == {
+        "slot": "front", "capacity": 3,
+        "candidates": [
+            {"candidate_id": crops[0].candidate_id, "state": "approved"},
+            {"candidate_id": crops[2].candidate_id, "state": "approved"},
+            {"candidate_id": new.candidate_id, "state": "offered"},
+        ],
+    }

@@ -1,4 +1,7 @@
-"""Scene windows (user decisions 2026-12-01): a small-frame ring per camera and fixed time windows built from it.
+"""Stream-time scene windows using the shared frame ring and clip remuxer.
+
+V9 selects windows through an explicit scene_windows binding and runs them independently of scene_search.
+The environment-controlled V8 worker below is retained for the V8 runtime.
 
 Design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
   engine:   camera tee (before the motion gate, like the fire branch) -> videorate <= SCENE_FPS -> vapostproc (GPU) ->
@@ -33,12 +36,14 @@ Design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
 Image default SCENE_WINDOWS=1 (since 553daab); windows run only for cameras whose desired state has scene_search, and
 then her interval/trigger scene samples are off in that camera's event process (the windows replace them).
 """
+import hashlib
 import os
 import queue
 import threading
 import time
 import uuid
 from collections import deque
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -82,7 +87,8 @@ _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32) * 255
 HEIGHT = int(os.getenv("SCENE_HEIGHT") or 224)        # window frame height; 448 gives zone crops (scope geometry) detail
 MAX_W = HEIGHT * 528 // 224                            # up to 21:9
 SLOTS = int(os.getenv("SCENE_SLOTS") or 16)            # ring slack for the reader thread (~3 s at 5 fps)
-SLOT_BYTES = MAX_W * HEIGHT * 4
+V9_HEIGHT, V9_FPS = 224, 5
+SLOT_BYTES = max(MAX_W * HEIGHT, 528 * V9_HEIGHT) * 4
 HDR = 1024
 
 
@@ -91,10 +97,20 @@ CLIP_RING = 24 << 20         # compressed video kept per camera in the engine (C
 CLIP_UNITS = 4096            # as cclip.c
 # scene shared-memory header int64 slots for the clip request/response (cscene.c uses [0..4])
 H_REQ, H_START, H_END, H_RESP, H_STATUS, H_SIZE, H_CSTART, H_CEND, H_W, H_H = 16, 17, 18, 20, 21, 22, 23, 24, 25, 26
+H_SOURCE_START = 27  # last frame sequence before the current source was linked
+ENGINE_V9 = False
+
+
+def v9_binding(bindings):
+    return next((b for b in bindings if b.get("app") == "scene_windows"), None)
+
+
+def engine_enabled():
+    return ENGINE_V9 or ENABLED
 
 
 def ring_bytes():
-    return HDR + SLOTS * (64 + SLOT_BYTES) + (CLIP_MAX if CLIP else 0)
+    return HDR + SLOTS * (64 + SLOT_BYTES) + (CLIP_MAX if ENGINE_V9 or CLIP else 0)
 
 
 def clip_offset():
@@ -104,7 +120,7 @@ def clip_offset():
 def clip_source(src):
     """Scene windows on: the camera's compressed stream is parsed once and split BEFORE the decoder: one copy to the
     decoder as before, one to the clip ring (cclip.c). Off: the source is unchanged."""
-    if not CLIP or not src.endswith(" ! decodebin3"):
+    if not (ENGINE_V9 or CLIP) or not src.endswith(" ! decodebin3"):
         return src
     return (src[:-len(" ! decodebin3")] + " ! parsebin ! capsfilter caps=\"video/x-h264;video/x-h265\" ! tee name=ct "
             "! queue name=ctq max-size-buffers=64 max-size-bytes=0 max-size-time=0 ! decodebin3")
@@ -112,7 +128,7 @@ def clip_source(src):
 
 def _clip_tail():
     return (" ct. ! queue name=clipq leaky=downstream max-size-buffers=256 max-size-bytes=0 max-size-time=0 "
-            "! fakesink name=clipsink sync=false async=false enable-last-sample=false") if CLIP else ""
+            "! fakesink name=clipsink sync=false async=false enable-last-sample=false") if ENGINE_V9 or CLIP else ""
 
 
 # ---------------- engine side (integrate9.py, patched by scene_patch.py) ----------------
@@ -125,15 +141,16 @@ def wants(cam):
     """Engine side: does this camera get the scene tap? Every camera when SCENE_WINDOWS=1, so the scene_search use
     case can be switched on and off live: usecase_gates.py drops the tap's frames at its head while the use case is off
     (no GPU scaling, no copies). The camera's window thread only runs where the use case is on (start_worker)."""
-    return ENABLED
+    return engine_enabled()
 
 
 def source_tap(cam):
     """Extra branch of the camera source bin (after its tee t, before the motion gate); empty if not wanted."""
     if not wants(cam):
         return ""
-    return (f" t. ! queue name=sceneq leaky=downstream max-size-buffers=2 ! videorate drop-only=true skip-to-first=true max-rate={FPS} "
-            f"! vapostproc ! video/x-raw,format=BGRx,height={HEIGHT},pixel-aspect-ratio=1/1 "  # square pixels: width follows the
+    fps, height = (V9_FPS, V9_HEIGHT) if ENGINE_V9 else (FPS, HEIGHT)
+    return (f" t. ! queue name=sceneq leaky=downstream max-size-buffers=2 ! videorate drop-only=true skip-to-first=true max-rate={fps} "
+            f"! vapostproc ! video/x-raw,format=BGRx,height={height},pixel-aspect-ratio=1/1 "  # square pixels: width follows the
             f"! queue name=scenetail leaky=downstream max-size-buffers=2"  # camera aspect (1080p -> 398x224; without it 1920x224)
             + _clip_tail())
 
@@ -161,6 +178,9 @@ def engine_ring(cg, pipeline, n):
 def link_source(Gst, pipeline, cam, cg, drop_eos, log):
     """After the camera source bin is added: ghost pad 'scene' -> sin<n>, size read again (camera may have changed)."""
     import ctypes
+    if ENGINE_V9:
+        h = np.ndarray((HDR // 8,), dtype=np.int64, buffer=cam["scene_shm"].buf)
+        h[H_SOURCE_START] = h[0]
     ghost = Gst.GhostPad.new("scene", cam["bin"].get_by_name("scenetail").get_static_pad("src"))
     cam["bin"].add_pad(ghost)
     ghost.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, drop_eos, None)
@@ -300,7 +320,7 @@ def _mux(Gst, cam, out, meta, k, path):
 
 def worker_paths(cam, requests, responses):
     """Extra entries for the camera's event process: its ring and its own model-server response queue."""
-    if not ENABLED:
+    if not engine_enabled():
         return {}
     return {"scene_shm": cam["scene_shm"].name, "scene_server": (requests, responses[cam["name"] + "#scene"]),
             "scene_action_dir": ACTION_DIR}
@@ -332,7 +352,7 @@ def action_crops(frames):
 
 
 def response_queues(ctx, cams):
-    return {c["name"] + "#scene": ctx.Queue() for c in cams} if ENABLED else {}
+    return {c["name"] + "#scene": ctx.Queue() for c in cams} if engine_enabled() else {}
 
 
 # ---------------- camera event process side ----------------
@@ -828,24 +848,13 @@ class Windows(threading.Thread):
 
     def _request_clip(self, window):
         """Ask the engine for the window's clip (its own compressed video, remuxed); None if it cannot be made."""
-        h = self.ring.h
-        seq = int(h[H_REQ]) + 1
-        h[H_START], h[H_END] = window.start_pts, window.end_pts
-        h[H_REQ] = seq
-        deadline = time.time() + 5
-        while int(h[H_RESP]) != seq:
-            if time.time() > deadline:
-                self.stats["clip_failed"] += 1
-                return None
-            time.sleep(0.01)
-        status, size = int(h[H_STATUS]), int(h[H_SIZE])
-        if status <= 0 or size <= 0:
+        clip = request_clip(self.ring, window.start_pts, window.end_pts)
+        if clip is None:
             self.stats["clip_failed"] += 1
-            return None
-        body = bytes(self.ring.shm.buf[clip_offset():clip_offset() + size])
-        self.stats["clips"] += 1
-        self.stats["clip_bytes"] += size
-        return body, int(h[H_CSTART]), int(h[H_CEND]), int(h[H_W]), int(h[H_H])
+        else:
+            self.stats["clips"] += 1
+            self.stats["clip_bytes"] += len(clip[0])
+        return clip
 
     def _hand_over(self, window):
         try:
@@ -854,15 +863,224 @@ class Windows(threading.Thread):
             self.stats["send_errors"] += 1
 
 
+def request_clip(ring, start_pts, end_pts):
+    h = ring.h
+    seq = int(h[H_REQ]) + 1
+    h[H_START], h[H_END] = start_pts, end_pts
+    h[H_REQ] = seq
+    deadline = time.monotonic() + 5
+    while int(h[H_RESP]) != seq:
+        if time.monotonic() > deadline:
+            return None
+        time.sleep(0.01)
+    status, size = int(h[H_STATUS]), int(h[H_SIZE])
+    if status <= 0 or not 0 < size <= CLIP_MAX:
+        return None
+    body = bytes(ring.shm.buf[clip_offset():clip_offset() + size])
+    return body, int(h[H_CSTART]), int(h[H_CEND]), int(h[H_W]), int(h[H_H])
+
+
+@dataclass(frozen=True)
+class V9Plan:
+    use_case_id: str
+    revision: int
+    session_id: str
+    duration_ns: int
+    interval_ns: int
+    sample_count: int
+    action_enabled: bool
+    scopes: tuple
+
+
+def v9_plan(pipeline):
+    binding = v9_binding(pipeline.bindings)
+    if binding is None:
+        return None
+    config = binding["scene_windows"]
+    boxes = ((None, None),) if binding["scope"] == "full_frame" else tuple(
+        (zone, zone_box(pipeline.zones[zone]["poly"])) for zone in binding["geometry_ids"]
+    )
+    return V9Plan(binding["use_case_id"], int(pipeline.config["config_revision"]), pipeline.session_id,
+                  max(1, int(config["window_seconds"] * 1e9)),
+                  max(1, int(config["start_interval_seconds"] * 1e9)),
+                  config["semantic_samples_per_window"], config["action_enabled"], boxes)
+
+
+@dataclass
+class V9Window:
+    plan: V9Plan
+    window_id: str
+    start_pts: int
+    end_pts: int
+    anchor_pts: int
+    anchor_utc_ns: int
+    source_start: int
+    frame_count: int
+    frames: tuple
+
+    def utc_seconds(self, pts):
+        return (self.anchor_utc_ns + pts - self.anchor_pts) / 1e9
+
+
+def sample_indices(frame_count, sample_count):
+    if sample_count == 1:
+        return [frame_count // 2]
+    return np.linspace(0, frame_count - 1, sample_count).round().astype(int).tolist()
+
+
+class V9Windows(threading.Thread):
+    """A ring reader and one analysis job at a time for an explicit V9 binding."""
+
+    def __init__(self, name, paths):
+        super().__init__(name=f"scene-v9-{name}", daemon=True)
+        from model_server import Remote, make_extractors
+
+        self.ring = Ring(paths["scene_shm"])
+        self.name_ = name
+        requests, responses = paths["scene_server"]
+        _, self.siglip, _ = make_extractors(name + "#scene", requests, responses, paths["model_info"])
+        self.siglip.compiled.rid = 1 << 32
+        self.action = Remote("action", name + "#scene", requests, responses)
+        self.action.rid = 1 << 40
+        self.input = (None, int(self.ring.h[0]))
+        self.plan = None
+        self.frames = []
+        self.start_pts = None
+        self.last_pts = None
+        self.source_start = int(self.ring.h[H_SOURCE_START])
+        self.pressure = False
+        self.available = True
+        self.analysis_slot = threading.Semaphore(1)
+        self.pending = queue.Queue(maxsize=1)
+        self.done = queue.SimpleQueue()
+        self.stopped = threading.Event()
+        self.models = threading.Thread(target=self._models, name=f"scene-v9-models-{name}", daemon=True)
+
+    def set_plan(self, plan):
+        self.input = (plan, int(self.ring.h[0]))
+
+    def stop(self):
+        self.stopped.set()
+
+    def run(self):
+        self.models.start()
+        while not self.stopped.wait(0.05):
+            plan, watermark = self.input
+            source_start = int(self.ring.h[H_SOURCE_START])
+            if plan is not self.plan or source_start != self.source_start:
+                self.plan = plan
+                self.source_start = source_start
+                self.ring.last = max(self.ring.last, watermark, source_start)
+                self.frames.clear()
+                self.start_pts = self.last_pts = None
+            if plan is None:
+                continue
+            frames = self.ring.read_new()
+            if source_start == int(self.ring.h[H_SOURCE_START]):
+                for frame in frames:
+                    self.add_frame(frame)
+
+    def add_frame(self, frame):
+        pts = frame[0]
+        if pts < 0:
+            return
+        if self.last_pts is not None and pts < self.last_pts:
+            self.frames.clear()
+            self.start_pts = None
+        self.last_pts = pts
+        if self.start_pts is None:
+            self.start_pts = pts
+        plan = self.plan
+        end_pts = self.start_pts + plan.duration_ns
+        if pts >= end_pts:
+            if self.frames:
+                self._close(end_pts)
+            # Keep the configured start-to-start phase across intervals with no frames.
+            self.start_pts += ((pts - end_pts) // plan.interval_ns + 1) * plan.interval_ns
+        if self.start_pts <= pts:
+            self.frames.append(frame)
+
+    def _close(self, end_pts):
+        frames, self.frames = self.frames, []
+        first = frames[0]
+        window = V9Window(self.plan, str(uuid.uuid4()), self.start_pts, end_pts, first[0], first[1],
+                          self.source_start, len(frames), ())
+        if self.pressure or not self.analysis_slot.acquire(blocking=False):
+            self.done.put((window, None, None))
+        else:
+            window.frames = tuple(frames)
+            self.pending.put_nowait(window)
+
+    def _models(self):
+        while not self.stopped.is_set():
+            try:
+                window = self.pending.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            clip, results = None, None
+            try:
+                if window.plan.scopes == ((None, None),):
+                    clip = self._clip(window)
+                results = self._analyse(window)
+            except Exception as exc:  # a missing semantic result cannot be represented as analysed
+                print(f"{self.name_}: V9 scene analysis failed: {exc}", flush=True)
+            self.done.put((window, clip, results))
+
+    def _clip(self, window):
+        if window.source_start != int(self.ring.h[H_SOURCE_START]):
+            return None
+        try:
+            clip = request_clip(self.ring, window.start_pts, window.end_pts)
+        except (OSError, ValueError) as exc:
+            print(f"{self.name_}: V9 scene clip creation failed: {exc}", flush=True)
+            return None
+        if clip is None or window.source_start != int(self.ring.h[H_SOURCE_START]):
+            return None
+        body, start, end, width, height = clip
+        if body and start <= window.start_pts and end >= window.end_pts and width > 0 and height > 0:
+            return clip
+        return None
+
+    def _analyse(self, window):
+        results = []
+        for zone, box in window.plan.scopes:
+            frames = [(pts, captured, crop(frame, box)) for pts, captured, frame in window.frames]
+            vectors = {}
+            samples = []
+            for i in sample_indices(len(frames), window.plan.sample_count):
+                if i not in vectors:
+                    vectors[i] = self.siglip.embed(np.ascontiguousarray(frames[i][2]))
+                samples.append((frames[i][0], vectors[i]))
+            action, action_pts = None, []
+            if window.plan.action_enabled:
+                try:
+                    crops, action_pts = action_crops(frames)
+                    logits = np.asarray(self.action([crops])["out"], dtype=np.float64).reshape(-1)
+                    if logits.size != 174 or not np.isfinite(logits).all():
+                        raise ValueError("VideoMAE must return 174 finite logits")
+                    scores = np.exp(logits - logits.max())
+                    action = scores / scores.sum()
+                except Exception as exc:
+                    print(f"{self.name_}: V9 scene action unavailable: {exc}", flush=True)
+            results.append((zone, box, samples, action, action_pts))
+        return results
+
+
 # ---------------- package output (S5): one scene_sample per window, as contract sceneWindows (draft 2026-12-01) ----
 ACTION_MODEL = ("MCG-NJU/videomae-small-finetuned-ssv2", "openvino-fp16-9070d80b1e56",
                 f"scene-window-16f-{HEIGHT}h-short224-centercrop224-imagenet-v1")
 ACTION_ZONE_PREP = f"scene-window-16f-{HEIGHT}h-zonebox-short224-centercrop224-imagenet-v1"
+V9_SEMANTIC_PREP = "scene-window-224h-squash224-v1"
+V9_ACTION_PREP = "scene-window-16f-224h-centercrop224-imagenet-v1"
+V9_ZONE_ACTION_PREP = "scene-window-16f-224h-zonebox-short224-centercrop224-imagenet-v1"
 
 
 def emit(worker, v8, utc, quiet_total=None):
     """Camera main loop: send every finished window (her V8 code is used from this thread only)."""
     if worker is None:
+        return
+    if isinstance(worker, V9Windows):
+        _emit_v9(worker, v8, utc)
         return
     worker.gate_seen(quiet_total)
     while True:
@@ -879,6 +1097,119 @@ def emit(worker, v8, utc, quiet_total=None):
             worker.stats["send_errors"] += 1
             if worker.stats["send_errors"] <= 5:
                 print(f"{time.strftime('%T')} {worker.name_}: scene window not sent: {type(exc).__name__}: {exc}", flush=True)
+
+
+def _emit_v9(worker, pipeline, utc):
+    if worker.available and worker.input[0] is not None:
+        worker.pressure = not pipeline._scene_capacity(time.time())
+    while True:
+        try:
+            window, clip, results = worker.done.get_nowait()
+        except queue.Empty:
+            return
+        try:
+            if worker.pressure:
+                results = None
+            _emit_v9_window(pipeline, window, clip, results, utc)
+        except Exception as exc:
+            print(f"{worker.name_}: V9 scene window handoff failed: {exc}", flush=True)
+        finally:
+            if window.frames:
+                worker.analysis_slot.release()
+
+
+def _emit_v9_window(pipeline, window, clip, results, utc):
+    plan = window.plan
+    start, end = (window.utc_seconds(p) for p in (window.start_pts, window.end_pts))
+    mid_pts = window.frames[len(window.frames) // 2][0] if window.frames else window.anchor_pts
+    fid = f"{pipeline.frame_base}:scene:{mid_pts}"
+    scopes = results if results is not None else [(zone, box, (), None, ()) for zone, box in plan.scopes]
+    for zone, box, samples, action, action_pts in scopes:
+        status = "analysed" if samples else "skipped_pressure"
+        info = {"window_id": window.window_id, "started_at": utc(start), "ended_at": utc(end),
+                "status": status, "frame_count": window.frame_count}
+        event = pipeline._event("scene_sample", end, fid, plan.use_case_id, trigger="window",
+                                scope="full_frame" if zone is None else "geometry",
+                                zone_id=zone, window=info, evidence_ids=[], embedding_ids=[])
+        event.update(schema_version="9.0", config_revision=plan.revision, stream_session_id=plan.session_id)
+        if not samples:
+            pipeline._persist(event)
+            continue
+        if clip is not None and zone is None:
+            body, clip_start, clip_end, width, height = clip
+            metadata = {
+                "schema_version": event["schema_version"],
+                "evidence_id": str(uuid.uuid4()), "observation_id": event["observation_id"],
+                "evidence_type": "clip", "captured_at": utc(window.utc_seconds(clip_start)),
+                "source_frame_id": fid, "source_bbox_normalized": None, "content_type": "video/mp4",
+                "width": width, "height": height, "size_bytes": len(body),
+                "sha256": "sha256:" + hashlib.sha256(body).hexdigest(),
+                "clip_started_at": utc(window.utc_seconds(clip_start)),
+                "clip_ended_at": utc(window.utc_seconds(clip_end)),
+            }
+            info["clip_observation_id"] = event["observation_id"]
+        else:
+            frame = window.frames[len(window.frames) // 2][2]
+            image = np.ascontiguousarray(crop(frame, box))
+            if box is None:
+                bounds = None
+            else:
+                height, width = frame.shape[:2]
+                x = int(box[0] * width)
+                y = int(box[1] * height)
+                bounds = (x, y, x + image.shape[1], y + image.shape[0])
+            metadata, body = pipeline._evidence(
+                event, fid, image, "frame" if zone is None else "scene_region_crop", bounds,
+                frame.shape, window.utc_seconds(mid_pts),
+            )
+            metadata["schema_version"] = event["schema_version"]
+        embeddings = []
+        for pts, vector in samples:
+            embedding = pipeline._embedding(event, metadata, fid, vector, "siglip2-base-v1", "semantic",
+                                            window.utc_seconds(pts), None)
+            embedding.update(schema_version=event["schema_version"], preprocessing_id=V9_SEMANTIC_PREP)
+            embeddings.append(embedding)
+        if action is not None:
+            model_id, version, _ = ACTION_MODEL
+            event["action"] = {"profile_id": "videomae-small-ssv2-v1", "model_id": model_id, "model_version": version,
+                               "preprocessing_id": V9_ACTION_PREP if zone is None else V9_ZONE_ACTION_PREP,
+                               "scores": action.tolist(), "frames_started_at": utc(window.utc_seconds(action_pts[0])),
+                               "frames_ended_at": utc(window.utc_seconds(action_pts[-1])), "frame_count": len(action_pts)}
+        event["evidence_ids"] = [metadata["evidence_id"]]
+        event["embedding_ids"] = [embedding["embedding_id"] for embedding in embeddings]
+        if pipeline._persist(event, [(metadata, body)], embeddings) is False:
+            info.update(status="skipped_pressure")
+            info.pop("clip_observation_id", None)
+            event.pop("action", None)
+            event.update(evidence_ids=[], embedding_ids=[])
+            pipeline._persist(event)
+
+
+def configure_worker(worker, name, paths, pipeline):
+    plan = v9_plan(pipeline)
+    if worker is None:
+        if plan is None:
+            return None
+        if "scene_shm" not in paths or "scene_server" not in paths:
+            raise RuntimeError("V9 scene_windows binding requires the scene ring and shared model server")
+        worker = V9Windows(name, paths)
+        worker.set_plan(plan)
+        worker.start()
+    elif worker.available and plan != worker.input[0]:
+        worker.set_plan(plan)
+    return worker
+
+
+def scene_search_model(pipeline, model):
+    return model if has_scene_search(pipeline.bindings) else None
+
+
+def stream_status(worker, pipeline, state):
+    if isinstance(worker, V9Windows):
+        available = state == "healthy"
+        if available != worker.available:
+            worker.available = available
+            worker.set_plan(v9_plan(pipeline) if available else None)
 
 
 def _emit_window(v8, w, utc):

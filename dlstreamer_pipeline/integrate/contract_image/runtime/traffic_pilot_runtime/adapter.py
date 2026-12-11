@@ -40,7 +40,8 @@ def _camera_to_worker(camera: DesiredCamera) -> dict[str, Any]:
             "face_recognition": "person_identity", "person_reid": "person_identity",
             "scene_embeddings": "scene_search",
         }[app]
-        bindings = [item for item in v8["bindings"] if item["app"] == source_app]
+        accepted_apps = {source_app, "scene_windows"} if app == "scene_embeddings" else {source_app}
+        bindings = [item for item in v8["bindings"] if item["app"] in accepted_apps]
         selected_ids = {identifier for binding in bindings for identifier in binding["geometry_ids"]}
         full_frame = any(binding["scope"] == "full_frame" for binding in bindings)
         geometry = [] if full_frame else [

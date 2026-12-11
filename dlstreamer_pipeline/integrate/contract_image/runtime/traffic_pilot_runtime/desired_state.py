@@ -8,13 +8,15 @@ from typing import Any
 
 import jsonschema
 
-CONTRACT = "sentry-v8"
-SCHEMA_VERSION = "8.0"
+from face_profile import FACE_PROFILES
+
+CONTRACT = "sentry-v9"
+SCHEMA_VERSION = "9.0"
 SOLUTION_PACK = "sentinel-cv-runtime"
 MAX_CAMERAS = 50
 DEFAULT_CAMERA_FPS = 8.0
 STREAM_SCHEMES = ("rtsp://", "rtsps://", "http://", "https://", "tcp://")
-SCHEMA_PATH = Path(__file__).resolve().parent.parent / "image_schema" / "desired-state.schema.json"
+SCHEMA_PATH = Path(__file__).resolve().parent.parent / "image_schema_v9" / "desired-state.schema.json"
 LINE_APPS = {"vehicle_entry_exit_counts", "people_entry_exit_counts", "line_crossing"}
 PRESENCE_APPS = {"vehicle_presence", "person_presence"}
 
@@ -71,6 +73,8 @@ class DesiredStateValidator:
             raise ValueError(f"desired state {'.'.join(map(str, error.path))}: {error.message}")
         if len(data["cameras"]) > MAX_CAMERAS:
             raise ValueError(f"desired state supports at most {MAX_CAMERAS} cameras")
+        if sum(float(camera.get("fps", DEFAULT_CAMERA_FPS)) for camera in data["cameras"]) > 64:
+            raise ValueError("aggregate camera FPS exceeds the V9 limit of 64")
         if data["edge_id"] != data["deployment_id"]:
             raise ValueError("edge_id must equal deployment_id")
         camera_ids: set[str] = set()
@@ -91,7 +95,22 @@ class DesiredStateValidator:
             local_bindings = {item["use_case_id"]: item for item in bindings}
             if len(local_bindings) != len(bindings):
                 raise ValueError(f"camera {camera_id} has duplicate use_case_id")
+            if sum(binding["app"] == "scene_windows" for binding in bindings) > 1:
+                raise ValueError(f"camera {camera_id} has more than one scene_windows binding")
             for binding in bindings:
+                if binding["app"] == "scene_windows":
+                    window = binding.setdefault("scene_windows", {})
+                    for key, field in self.schema["$defs"]["sceneWindows"]["properties"].items():
+                        if "default" in field:
+                            window.setdefault(key, field["default"])
+                    if window["start_interval_seconds"] < window["window_seconds"]:
+                        raise ValueError("overlapping scene windows are forbidden")
+                    regions = [region["zone_id"] for region in window.get("warehouse_regions", [])]
+                    if (len(regions) != len(set(regions)) or not set(regions).issubset(binding["geometry_ids"])
+                            or (regions and binding["scope"] != "geometry")):
+                        raise ValueError("warehouse regions require unique zones in the scene windows binding")
+                if binding["app"] == "scene_search":
+                    binding.setdefault("sample_interval_seconds", 2)
                 use_case_id = binding["use_case_id"]
                 if use_case_id in all_use_cases:
                     raise ValueError(f"duplicate use_case_id: {use_case_id}")
@@ -124,7 +143,7 @@ class DesiredStateValidator:
         if any(binding["app"] == "fire_smoke" for binding in bindings):
             apps.add("fire_smoke_detection")
         profiles = {profile for binding in bindings for profile in binding.get("embedding_profile_ids") or []}
-        if "adaface-ir101-v18.1" in profiles:
+        if FACE_PROFILES & profiles:
             apps.add("face_recognition")
         if profiles & {"transreid-ssl-v18.1", "gaitbase-v18.1"}:
             apps.add("person_reid")

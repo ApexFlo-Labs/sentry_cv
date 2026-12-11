@@ -28,8 +28,12 @@ def serve(parent, socket_path, status_path, stop, here):
         pkgshm.patch_multipart(hv)
         print(f"{time.strftime('%T')} handoff: package bytes via shared memory", flush=True)
     scheduler = V8HandoffScheduler(parent, socket_path, status_path).start()
+    from enrollment_handoff import EnrollmentHandoffServer
+    enrollment = EnrollmentHandoffServer(scheduler) if os.getenv("FACE_ENROLLMENT") == "1" else None
     print(f"{time.strftime('%T')} handoff process ready (pid {os.getpid()})", flush=True)
     while not stop.wait(1.0):
         pass
     scheduler.close()
+    if enrollment is not None:
+        enrollment.close()
     print(f"{time.strftime('%T')} handoff process stopped", flush=True)

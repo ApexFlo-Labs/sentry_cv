@@ -150,7 +150,8 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
-    from enrollment.live import LiveLane, socket_path
+    from enrollment.live import socket_path
+    from enrollment.ws_live import LiveLane
     from enrollment.session import Session
     from enrollment.slots import Gates, SlotBoard
 
@@ -171,7 +172,7 @@ def main(argv=None):
         session.mark_failed("start_failed")
         write_status(a.status_file, session, wallclock)
         return EXIT["failed"]
-    submit_fn = make_submit(sock, session, a.camera_id, a.deployment_id, a.config_revision)
+    submit_fn = make_submit(session, a.camera_id, a.deployment_id, a.config_revision)
     return run_session(frames, models, lane, session, submit_fn, clock, wallclock, status_file=a.status_file)
 
 

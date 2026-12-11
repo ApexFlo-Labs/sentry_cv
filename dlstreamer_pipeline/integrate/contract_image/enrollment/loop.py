@@ -11,6 +11,7 @@ import queue
 import sys
 import threading
 import uuid
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -23,6 +24,8 @@ EXIT = {"done": 0, "cancelled": 3, "expired": 4, "idle_timeout": 5, "failed": 1}
 PREVIEW_SIDE = 640
 PREVIEW_QUALITY = 70
 DEFAULT_IDLE_SECONDS = 300.0
+MAX_JPEG_BYTES = 1 << 20
+MAX_PENDING_COMMANDS = 64
 RELOCK_SHOW_SECONDS = 1.0   # `relocked` stays the guidance at least this long and until one status carried it
 RELOCK_HOLD_SECONDS = 2.0   # no new candidates this long after a re-lock (the operator must see the switch first)
 
@@ -77,12 +80,12 @@ def sharpness(chip):
     return float(cv2.Laplacian(cv2.cvtColor(chip, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
 
 
-def make_submit(socket_path, session, camera_id, deployment_id, config_revision):
-    """submit_fn(approved, started_at, ended_at) -> SubmitResult: build the face_enrollment package and POST it."""
+def make_submit(session, camera_id, deployment_id, config_revision):
+    """submit_fn(approved, started_at, ended_at) -> SubmitResult: build the face_enrollment package and submit through the shared scheduler."""
     def submit_fn(approved, started_at, ended_at):
         manifest, parts = package.build_package(session, camera_id, deployment_id, config_revision, approved,
                                                 started_at=started_at, ended_at=ended_at)
-        return package.submit(socket_path, manifest, parts)
+        return package.submit(manifest, parts)
     return submit_fn
 
 
@@ -107,14 +110,22 @@ class _Poller(threading.Thread):
     def __init__(self, lane):
         super().__init__(daemon=True)
         self.lane = lane
-        self.q = queue.Queue()
+        self.q = queue.Queue(maxsize=MAX_PENDING_COMMANDS)
         self.stop = threading.Event()
 
     def run(self):
         while not self.stop.is_set():
+            if self.q.full():
+                self.stop.wait(.05)
+                continue
             try:
                 for c in self.lane.commands():
-                    self.q.put(c)
+                    while not self.stop.is_set():
+                        try:
+                            self.q.put(c, timeout=.1)
+                            break
+                        except queue.Full:
+                            continue
             except Exception as exc:  # noqa: BLE001 - lane is best effort
                 _log("live_poll_error", error=type(exc).__name__)
             if not self.lane.lane_up:
@@ -137,6 +148,7 @@ class _Loop:
         self.status_file = status_file
         self.seq = 0
         self.outbox = []
+        self.lane_generation = None
         self.last_preview = None
         self.last_status = session.status()
         self.written = None
@@ -153,25 +165,38 @@ class _Loop:
         st = st or self.s.status(self.last_status.guidance)
         if st.guidance == "relocked":
             self.relock_sent = True
-        slots = []
-        for e in st.slots:
-            d = {"slot": e["slot"], "state": "approved" if e["state"] == "full" else e["state"]}
-            if e["state"] == "offered":
-                d["candidate_id"] = e["candidate_id"]
-            slots.append(d)
         msg = {"type": "enrollment_status", "session_id": self.s.session_id, "camera_id": self.s.camera_id,
                "seq": self._seq(), "state": self.s.state, "guidance": st.guidance,
                "face_box": _bbox(_norm_box(st.face_box, self.s.frame_size) if st.face_box else None),
-               "slots": slots}
+               "slots": self.s.board.live_state()}
         if self.s.reason:
             msg["reason"] = self.s.reason[:200]
         return msg
 
+    def candidate_msg(self, candidate):
+        return {"type": "enrollment_candidate", "session_id": self.s.session_id,
+                "candidate_id": candidate.candidate_id, "slot": candidate.slot,
+                "captured_at": _utc(candidate.captured_at, ms=True),
+                "source_frame_id": package.source_frame_id(self.s.session_id, candidate.frame_pts),
+                "crop_jpeg": _b64(candidate.crop_jpeg), "yaw": candidate.yaw,
+                "pitch": candidate.pitch, "roll": candidate.roll, "quality": candidate.quality}
+
     def flush(self):
-        if self.outbox:
-            msgs, self.outbox = self.outbox, []
-            self.lane.send(msgs)
-        self.s.on_lane(self.lane.lane_up)
+        messages, self.outbox = self.outbox, []
+        generation = getattr(self.lane, "generation", None)
+        if self.lane.lane_up and generation != self.lane_generation:
+            messages = [m for m in messages if m["type"] not in
+                        ("enrollment_candidate", "enrollment_preview", "enrollment_status")]
+            messages.append(self.status_msg())
+            if self.s.state not in ENDED:
+                messages.extend(self.candidate_msg(c) for c in self.s.board.candidates())
+            if self.lane.send(messages):
+                self.lane_generation = generation
+        elif messages:
+            priority = {"enrollment_command_result": 0, "enrollment_status": 1,
+                        "enrollment_candidate": 2, "enrollment_preview": 3}
+            messages.sort(key=lambda m: priority[m["type"]])
+            self.lane.send(messages)
 
     def state_changed(self):
         key = (self.s.state, self.s.reason)
@@ -219,7 +244,17 @@ class _Loop:
         if slot is None or any(e["slot"] == slot and e["state"] == "full" for e in s.board.state()):
             return s.note_quality(None, yaw, pitch)
         try:
-            chip = m.chip(bgr, face)
+            left, top, right, bottom = m.wide_bounds(bgr.shape, face.box)
+            crop_jpeg = m.wide_crop(bgr, face.box)
+            if len(crop_jpeg) > MAX_JPEG_BYTES:
+                return s.note_quality("not_a_clear_face", yaw, pitch)
+            crop = cv2.imdecode(np.frombuffer(crop_jpeg, np.uint8), cv2.IMREAD_COLOR)
+            if crop is None:
+                return s.note_quality("not_a_clear_face", yaw, pitch)
+            x1, y1, x2, y2 = face.box
+            local_face = replace(face, box=(x1-left, y1-top, x2-left, y2-top),
+                                 landmarks=face.landmarks - (left, top))
+            chip = m.chip(crop, local_face)
         except ValueError:
             return s.note_quality("not_a_clear_face", yaw, pitch)
         width = face.box[2] - face.box[0]
@@ -236,15 +271,12 @@ class _Loop:
         quality = {"score": float(min(1.0, max(0.0, score))), "mirror_cos": mirror,
                    "detector_confidence": float(min(1.0, max(0.0, face.score))),
                    "sharpness": sharp, "ada_norm": float(max(0.0, ada_norm))}
-        c = Candidate(str(uuid.uuid4()), slot, m.wide_crop(bgr, face.box), chip, emb, float(yaw), float(pitch),
+        c = Candidate(str(uuid.uuid4()), slot, crop_jpeg, chip, emb, float(yaw), float(pitch),
                       float(roll), quality, score, int(pts),
-                      _norm_box(m.wide_bounds(bgr.shape, face.box), s.frame_size), now_wall)
+                      _norm_box((left, top, right, bottom), s.frame_size), now_wall)
         if not s.board.offer(c):
             return st
-        self.outbox.append({"type": "enrollment_candidate", "session_id": s.session_id,
-                            "candidate_id": c.candidate_id, "slot": slot, "crop_jpeg": _b64(c.crop_jpeg),
-                            "yaw": max(-180.0, min(180.0, c.yaw)), "pitch": max(-180.0, min(180.0, c.pitch)),
-                            "roll": max(-180.0, min(180.0, c.roll)), "quality": quality})
+        self.outbox.append(self.candidate_msg(c))
         return s.status()
 
     # ---- finish ------------------------------------------------------
@@ -254,6 +286,8 @@ class _Loop:
         self.state_changed()
         self.outbox.append(self.status_msg())
         self.flush()
+        # The chip is aligned from the exact candidate JPEG approved by the operator.
+        approved = [replace(candidate, embedding=self.m.embed(candidate.chip)[0]) for candidate in approved]
         result = self.submit_fn(approved, started_at, self.wallclock())
         _log("enrollment_submit", session_id=self.s.session_id, status=result.status, ok=result.ok,
              reason=result.reason, crops=len(approved))
@@ -279,7 +313,6 @@ def run_session(frames, models, lane, session, submit_fn, clock, wallclock, prev
     last_frame = clock()
     try:
         for item in frames:
-            session.on_lane(lane.lane_up)
             session.tick()                      # clock first: on_command does not check it
             if session.state not in ENDED:
                 for cmd in poller.drain():
@@ -310,4 +343,8 @@ def run_session(frames, models, lane, session, submit_fn, clock, wallclock, prev
     loop.state_changed()
     loop.outbox.append(loop.status_msg())
     loop.flush()
+    close_lane = getattr(lane, "close", None)
+    if close_lane:
+        close_lane()
+    poller.join(timeout=2)
     return exit_code(session)

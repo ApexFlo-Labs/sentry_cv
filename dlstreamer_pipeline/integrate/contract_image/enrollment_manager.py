@@ -167,8 +167,17 @@ class EnrollmentManager:
                 raise ValueError(f"enrollment_expires_too_far: camera {cam} expires_at {b['expires_at']} is more "
                                  f"than 30 min after the revision is applied")
         with self._lock:
-            return {cam: {"session_id": b["session_id"], "expires_at": b["expires_at"]}
-                    for cam, b in self._wanted(blocks, now).items()}
+            wanted = self._wanted(blocks, now)
+            cameras = {camera.camera_id: camera for camera in desired.cameras}
+            for session in self._sessions.values():
+                if self._status(session).get("state") != "finishing":
+                    continue
+                camera = cameras.get(session.camera_id)
+                if (camera is None or camera.source != session.source or desired.deployment_id != session.deployment_id
+                        or any(cam != session.camera_id or b["session_id"] != session.session_id
+                               for cam, b in wanted.items())):
+                    raise ValueError("enrollment_finishing: wait for the accepted final package before changing its camera")
+            return wanted
 
     def _out(self, desired):
         with self._lock:
@@ -189,7 +198,8 @@ class EnrollmentManager:
                     if cam not in wanted or wanted[cam]["session_id"] != s.session_id or cam not in cams
                     or cams[cam].source != s.source or desired.deployment_id != s.deployment_id]
         for s in drop:
-            self._stop_session(s, "cancelled", "revision_changed")
+            if self._status(s).get("state") != "finishing":
+                self._stop_session(s, "cancelled", "revision_changed")
 
     def abort_for_worker_restart(self):
         """End sessions before a replacement engine can open their streams."""
@@ -291,16 +301,20 @@ class EnrollmentManager:
                                                       "camera_id": s.camera_id, "session_id": s.session_id,
                                                       "pid": s.proc.pid})
 
-    def _outcome(self, s, code):
-        if s.forced:
-            return s.forced
+    @staticmethod
+    def _status(s):
         try:
             status = json.loads(s.status_file.read_text(encoding="utf-8"))
             fresh = s.started_at is not None and s.status_file.stat().st_mtime >= s.started_at - 1.0
         except (OSError, ValueError):
-            status, fresh = None, False
-        if fresh and isinstance(status, dict) and status.get("session_id") == s.session_id \
-                and status.get("state") in TERMINAL:
+            return {}
+        return status if fresh and isinstance(status, dict) and status.get("session_id") == s.session_id else {}
+
+    def _outcome(self, s, code):
+        if s.forced:
+            return s.forced
+        status = self._status(s)
+        if status.get("state") in TERMINAL:
             return status["state"], status.get("reason") or status["state"]
         return "failed", f"exit_{code}"
 
@@ -380,7 +394,8 @@ class EnrollmentManager:
             code = s.proc.poll()
             if code is not None:
                 self._finish(s, code)
-            elif s.term_at is None and now >= s.expires + self.kill_after:
+            elif (s.term_at is None and now >= s.expires + self.kill_after
+                  and self._status(s).get("state") != "finishing"):
                 log.error("enrollment process still running past expires_at; stopping it",
                           extra={"event": "enrollment_supervisor_timeout", "camera_id": s.camera_id,
                                  "session_id": s.session_id})

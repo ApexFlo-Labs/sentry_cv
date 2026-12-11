@@ -1,40 +1,31 @@
 """face_enrollment package: manifest shaped like face-enrollment.example.json, and submit.
 
-Independent of the live pipeline (no import of it); the multipart encoding is a copy of the
-live client's.
+The deployment scheduler owns multipart encoding, retries and durable acknowledgements.
 """
 import datetime
 import hashlib
-import http.client
-import json
-import time
+import math
 import uuid
 from typing import NamedTuple
 
+from enrollment.slots import MIN_FINISH_CROPS, SLOTS
+from enrollment_handoff import submit as submit_to_scheduler
+from face_profile import MODEL_ID, MODEL_VERSION, PREPROCESSING, PROFILE, WEIGHT_REVISION
 
-from enrollment.live import _UnixConn
-
-PROFILE = "adaface-ir101-v18.1"
-RETRY_DELAYS = (0.25, 0.5, 1.0, 2.0, 4.0)
-MAX_ATTEMPTS = 6
-REQUEST_TIMEOUT = 30.0
-MAX_RESPONSE_BYTES = 64 * 1024 * 1024
-RETRYABLE = (429, 503)
-SLOT_ORDER = ("front", "left_30", "right_30", "left_60", "right_60", "up", "down")
+SLOT_ORDER = tuple(SLOTS)
 QUALITY_KEYS = ("score", "mirror_cos", "detector_confidence", "sharpness", "ada_norm")
 
 
-def canonical_json_bytes(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
-                      allow_nan=False).encode("utf-8")
-
-
 def _utc(ts):
-    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def package_id_for(session_id):
     return str(uuid.uuid5(uuid.UUID(session_id), "face_enrollment_package"))
+
+
+def source_frame_id(session_id, frame_pts):
+    return str(uuid.uuid5(uuid.UUID(session_id), f"frame:{frame_pts}"))
 
 
 def _jpeg_size(data):
@@ -64,9 +55,23 @@ def build_package(session, camera_id, deployment_id, config_revision, approved, 
     observation_id = str(uuid.uuid5(ns, "observation"))
     captured = _utc(ended_at)
     evidence, embeddings, parts = [], [], {}
+    counts = {slot: 0 for slot in SLOTS}
+    candidate_ids, frames, photos = set(), set(), set()
     for n, c in enumerate(approved):
+        image_hash = hashlib.sha256(c.crop_jpeg).hexdigest()
+        if c.candidate_id in candidate_ids or c.frame_pts in frames or image_hash in photos:
+            raise ValueError("duplicate enrollment crop")
+        candidate_ids.add(c.candidate_id)
+        frames.add(c.frame_pts)
+        photos.add(image_hash)
+        counts[c.slot] += 1
+        if counts[c.slot] > SLOTS[c.slot].keep:
+            raise ValueError("enrollment pose slot is full")
+        vector = [float(x) for x in c.embedding]
+        if len(vector) != 512 or not all(math.isfinite(x) for x in vector) or abs(math.hypot(*vector) - 1) > .001:
+            raise ValueError("invalid enrollment vector")
         eid = str(uuid.uuid5(ns, f"evidence:{c.candidate_id}"))
-        frame_id = f"{camera_id}:enroll:{sid}:{c.frame_pts}"[:200]
+        frame_id = source_frame_id(sid, c.frame_pts)
         crop_at = _utc(ended_at if c.captured_at is None else c.captured_at)
         width, height = _jpeg_size(c.crop_jpeg)
         if c.bbox_norm is None:
@@ -76,27 +81,29 @@ def build_package(session, camera_id, deployment_id, config_revision, approved, 
         name = f"evidence_{n}"
         parts[name] = bytes(c.crop_jpeg)
         evidence.append({"metadata": {
-            "schema_version": "7.0", "evidence_id": eid, "observation_id": observation_id,
+            "schema_version": "9.0", "evidence_id": eid, "observation_id": observation_id,
             "evidence_type": "face_crop", "captured_at": crop_at, "source_frame_id": frame_id,
             "source_bbox_normalized": {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, "content_type": "image/jpeg",
             "width": width, "height": height, "size_bytes": len(c.crop_jpeg),
-            "sha256": "sha256:" + hashlib.sha256(c.crop_jpeg).hexdigest(),
+            "sha256": "sha256:" + image_hash, "candidate_id": c.candidate_id,
             "slot": c.slot, "yaw": float(c.yaw), "pitch": float(c.pitch), "roll": float(c.roll),
             "quality": quality}, "part_name": name})
         embeddings.append({
-            "schema_version": "7.0", "embedding_id": str(uuid.uuid5(ns, f"embedding:{c.candidate_id}")),
+            "schema_version": "9.0", "embedding_id": str(uuid.uuid5(ns, f"embedding:{c.candidate_id}")),
             "observation_id": observation_id, "evidence_id": eid, "profile_id": PROFILE,
-            "kind": "face", "vector": [float(x) for x in c.embedding],
+            "kind": "face", "vector": vector,
             "quality": float(c.score), "captured_at": crop_at, "source_frame_id": frame_id,
-            "model_id": "adaface-ir101", "model_version": "v18.1",
-            "preprocessing_id": "adaface-112-aligned", "normalization": "l2",
+            "model_id": MODEL_ID, "model_version": MODEL_VERSION, "weight_revision": WEIGHT_REVISION,
+            "preprocessing_id": PREPROCESSING, "normalization": "l2",
             "enrollment_session_id": sid})
-    slots = [s for s in SLOT_ORDER if any(c.slot == s for c in approved)]
+    if len(approved) < MIN_FINISH_CROPS or not counts["front"]:
+        raise ValueError("enrollment requires six approved crops including a front crop")
+    slots = [s for s in SLOT_ORDER if counts[s]]
     manifest = {
-        "protocol_version": "1.0", "package_id": package_id_for(sid),
+        "protocol_version": "9.0", "package_id": package_id_for(sid),
         "deployment_id": deployment_id,
         "observation": {
-            "schema_version": "7.0", "observation_id": observation_id,
+            "schema_version": "9.0", "observation_id": observation_id,
             "deployment_id": deployment_id, "camera_id": camera_id,
             "config_revision": config_revision, "stream_session_id": None, "use_case_id": None,
             "event_type": "face_enrollment", "observed_at": captured,
@@ -108,83 +115,12 @@ def build_package(session, camera_id, deployment_id, config_revision, approved, 
     return manifest, parts
 
 
-def _multipart(manifest, parts):
-    boundary = "sentry-enroll-" + manifest["package_id"].replace("-", "")
-    chunks = [f"--{boundary}\r\nContent-Disposition: form-data; name=\"manifest\"\r\n"
-              "Content-Type: application/json\r\n\r\n".encode("ascii"),
-              canonical_json_bytes(manifest), b"\r\n"]
-    for name, body in parts.items():
-        chunks.extend([f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; "
-                       f"filename=\"{name}.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".encode("ascii"),
-                       body, b"\r\n"])
-    chunks.append(f"--{boundary}--\r\n".encode("ascii"))
-    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
-
-
 class SubmitResult(NamedTuple):
-    status: int   # last HTTP status, 0 if never answered
-    ok: bool      # package durably stored (201) or already stored (200), ack verified
-    reason: str   # stored|duplicate|conflict|invalid|not_retryable|bad_ack|exhausted
+    status: int
+    ok: bool
+    reason: str
 
 
-def _check_ack(payload, manifest, expected):
-    """Copy of the live client's acknowledgement check."""
-    if not isinstance(payload, dict) or payload.get("status") != expected:
-        return False
-    if payload.get("package_id") != manifest["package_id"]:
-        return False
-    if payload.get("deployment_id") != manifest["deployment_id"]:
-        return False
-    want = [("observation", manifest["observation"]["observation_id"]),
-            *(("evidence", e["metadata"]["evidence_id"]) for e in manifest["evidence"]),
-            *(("embedding", e["embedding_id"]) for e in manifest["embeddings"])]
-    rows = payload.get("sequences") or []
-    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-        return False
-    got = [(r.get("object_type"), r.get("object_id")) for r in rows]
-    seqs = [r.get("sequence") for r in rows]
-    if got != want or not seqs or not all(isinstance(q, int) and not isinstance(q, bool) for q in seqs):
-        return False
-    return seqs == list(range(seqs[0], seqs[0] + len(seqs)))
-
-
-def submit(socket_path, manifest, parts, sleep=time.sleep) -> SubmitResult:
-    """POST /v1/packages.
-    200 duplicate / 201 durable: ok only if the acknowledgement matches the manifest (else bad_ack,
-    not retried). 409 conflict and other 4xx (invalid) are final. 429/503 retry only when the
-    error body says retryable: true; an unparseable body counts as not retryable and stops.
-    Timeouts and connection errors retry. Delays 0.25..4 s, at most 6 attempts, then exhausted."""
-    body, ctype = _multipart(manifest, parts)
-    status = 0
-    for attempt in range(MAX_ATTEMPTS):
-        if attempt:
-            sleep(RETRY_DELAYS[attempt - 1])
-        conn = _UnixConn(socket_path, REQUEST_TIMEOUT)
-        try:
-            conn.request("POST", "/v1/packages", body=body, headers={
-                "Content-Type": ctype, "Content-Length": str(len(body))})
-            resp = conn.getresponse()
-            data = resp.read(MAX_RESPONSE_BYTES + 1)
-            status = resp.status
-        except (OSError, http.client.HTTPException):
-            status = 0
-            continue
-        finally:
-            conn.close()
-        try:
-            payload = json.loads(data) if len(data) <= MAX_RESPONSE_BYTES else None
-        except ValueError:
-            payload = None
-        if status in (200, 201):
-            expected = "duplicate" if status == 200 else "durable"
-            if _check_ack(payload, manifest, expected):
-                return SubmitResult(status, True, "duplicate" if status == 200 else "stored")
-            return SubmitResult(status, False, "bad_ack")
-        error = payload.get("error") if isinstance(payload, dict) else None
-        retryable = isinstance(error, dict) and error.get("retryable") is True
-        if status in RETRYABLE and retryable:
-            continue
-        if status in RETRYABLE:
-            return SubmitResult(status, False, "not_retryable")
-        return SubmitResult(status, False, "conflict" if status == 409 else "invalid")
-    return SubmitResult(status, False, "exhausted")
+def submit(manifest, parts):
+    result = submit_to_scheduler(manifest, parts)
+    return SubmitResult(result["status"], result["ok"], result["reason"])

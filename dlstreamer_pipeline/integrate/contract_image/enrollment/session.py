@@ -15,6 +15,7 @@ ACTIVE = ("starting", "capturing")
 ENDED = ("done", "cancelled", "expired", "failed")
 EDGE_PX = 2.0
 LOCK_IOU = 0.3
+MAX_SESSION_COMMANDS = 4096
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,7 @@ class Session:
         self.reason = ""
         self.locked: Optional[FaceObs] = None
         self._prev_box = None
-        self._lane_down_since = None
+        self._commands = {}
         self._base = "ok"       # guidance from on_faces (lock level problems)
 
     # ---- person lock -------------------------------------------------
@@ -139,21 +140,9 @@ class Session:
         return self.status(self._pose_guidance(yaw, pitch))
 
     # ---- lane / time -------------------------------------------------
-    def on_lane(self, up: bool):
-        if up:
-            self._lane_down_since = None
-        elif self._lane_down_since is None:
-            self._lane_down_since = self._clock()
-
     def tick(self):
-        if self.state not in ACTIVE:
-            return None
-        now = self._clock()
-        if now >= self.expires_at:
+        if self.state in ACTIVE and self._clock() >= self.expires_at:
             return self._end("expired", "expired")
-        if (self._lane_down_since is not None
-                and now - self._lane_down_since > self.idle_seconds):
-            return self._end("expired", "idle_timeout")
         return None
 
     def _end(self, state, reason):
@@ -169,6 +158,20 @@ class Session:
     def on_command(self, cmd) -> dict:
         if cmd.get("session_id") != self.session_id:
             return self._result(cmd, False, "wrong_session")
+        command_id = cmd.get("command_id")
+        content = (cmd.get("type"), cmd.get("candidate_id"))
+        previous = self._commands.get(command_id)
+        if previous is not None:
+            return previous[1] if previous[0] == content else self._result(cmd, False, "command_conflict")
+        if len(self._commands) >= MAX_SESSION_COMMANDS:
+            if self.state in ACTIVE:
+                self.mark_failed("command_limit")
+            return self._result(cmd, False, "session_ended")
+        result = self._apply_command(cmd)
+        self._commands[command_id] = content, result
+        return result
+
+    def _apply_command(self, cmd):
         if self.state in ENDED:
             return self._result(cmd, False, "session_ended")
         if self.state == "finishing":
@@ -181,8 +184,9 @@ class Session:
             err = (self.board.approve if t == "approve" else self.board.reject)(cid)
             return self._result(cmd, err is None, err or "")
         if t == "finish":
-            if not self.board.can_finish():
-                return self._result(cmd, False, "not_enough_crops")
+            reason = self.board.finish_error()
+            if reason is not None:
+                return self._result(cmd, False, reason)
             self.state = "finishing"
             return self._result(cmd, True)
         if t == "cancel":

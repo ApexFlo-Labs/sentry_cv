@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Scene windows (user decisions 2026-12-01; design in scene_windows.py): wires the small-frame ring into her engine.
+"""Wire the scene and clip rings into the V9 engine.
   engine (integrate9.py): scene tap in each camera source bin (after its tee, before the motion gate, like the fire
     branch) -> sin<n>/ssink<n> in the graph -> C ring writer (cscene.c, appended to the COPY of cgates.c);
     one extra model-server response queue per camera ("<camera>#scene") so the window thread never takes the camera
     loop's answers.
-  camera event process (event_worker_shm.py): starts the window thread; her interval/trigger scene samples off.
-Everything is behind SCENE_WINDOWS=1; off (the default) the graph and the processes are as before.
-Applied last; every replacement must match exactly once, or the build stops.
+  camera event process (event_worker_shm.py): uses the explicit scene_windows binding to start window analysis.
+The existing scene_search interval and event samplers stay independent.
 
     scene_patch.py <context>/home/chandana_optimization/integrate
 """
@@ -23,15 +22,16 @@ for _c in ("cscene.c", "cclip.c"):
                   encoding="utf-8")
     print(f"appended {_c} to {cg}")
 
-E = "        if scene_windows.ENABLED:\n"
+E = "        if scene_windows.engine_enabled():\n"
 patch(root / "integrate9.py", [
     ("\ndef main():\n    Gst.init(None)\n",
-     "\nimport scene_windows  # scene_patch.py (SCENE_WINDOWS=1)\n\n\ndef main():\n    Gst.init(None)\n"),
+     "\nimport scene_windows  # scene_patch.py (SCENE_WINDOWS=1)\n\n\ndef main():\n"
+     "    Gst.init(None)\n    scene_windows.ENGINE_V9 = True\n"),
     # graph (cameras at start and cameras added live): one scene sink per camera branch, next to its fire branch
     ("        return parts\n\n    parts = []\n",
      E + "            parts.append(scene_windows.sink_element(n))\n"
      "        return parts\n\n    parts = []\n"),
-    # SCENE_CLIP=1: the compressed stream is split before the decoder (clip ring); off: source unchanged
+    # The compressed stream is split before the decoder for the clip ring.
     ("        desc = (f\"{_src} ! vapostproc name=srcpp",
      "        _src = scene_windows.clip_source(_src)  # scene_patch.py\n"
      "        desc = (f\"{_src} ! vapostproc name=srcpp"),
@@ -39,7 +39,7 @@ patch(root / "integrate9.py", [
     ("queue name=firetail leaky=downstream max-size-buffers=2\")\n",
      "queue name=firetail leaky=downstream max-size-buffers=2\" + scene_windows.source_tap(cam))\n"),
     ("        cam[\"t0\"], cam[\"seen\"] = time.time(), False\n",
-     "        if scene_windows.wants(cam):  # only cameras with a scene_search use case get the tap\n"
+     "        if scene_windows.wants(cam):\n"
      "            scene_windows.link_source(Gst, pipeline, cam, cg, drop_eos, log)\n"
      "        cam[\"t0\"], cam[\"seen\"] = time.time(), False\n"),
     ("        cam[\"bin\"].get_static_pad(\"fire\").unlink(cam[\"fsink\"])\n",
@@ -69,15 +69,13 @@ patch(root / "integrate9.py", [
     # model server: a reply channel per camera for its window thread (cameras at start, cameras added live)
     ("os.path.expanduser(\"~/chandana_optimization/ov_cache\")}\n",
      "os.path.expanduser(\"~/chandana_optimization/ov_cache\")}\n"
-     "    if scene_windows.ACTION:  # VideoMAE-small SSv2 (FP16) in the same shared model server, on its own device\n"
-     "        scene_windows.ACTION_DIR = f\"{SEC}/scene/openvino/videomae_small_ssv2_fp16\"\n"
-     "        ms_paths[\"action\"] = f\"{scene_windows.ACTION_DIR}/videomae_small_ssv2_fp16.xml\"\n"),
+     "    ms_paths[\"action\"] = f\"{SEC}/scene/openvino/videomae_small_ssv2_fp16/videomae_small_ssv2_fp16.xml\"\n"),
     ("    ms_responses = {c[\"name\"]: ctx.Queue() for c in cams}\n",
      "    ms_responses = {c[\"name\"]: ctx.Queue() for c in cams}\n"
      "    ms_responses.update(scene_windows.response_queues(ctx, cams))\n"),
     ("            ms_requests.put((\"__add__\", c[\"name\"], contract_glue.ConnReply(writer_end)))\n",
      "            ms_requests.put((\"__add__\", c[\"name\"], contract_glue.ConnReply(writer_end)))\n"
-     "        if scene_windows.ENABLED and c[\"name\"] + \"#scene\" not in ms_responses:\n"
+     "        if scene_windows.engine_enabled() and c[\"name\"] + \"#scene\" not in ms_responses:\n"
      "            reader_end, writer_end = ctx.Pipe(duplex=False)\n"
      "            ms_responses[c[\"name\"] + \"#scene\"] = contract_glue.ConnReply(reader_end)\n"
      "            ms_requests.put((\"__add__\", c[\"name\"] + \"#scene\", contract_glue.ConnReply(writer_end)))\n"),
@@ -93,17 +91,29 @@ patch(root / "integrate9.py", [
 
 patch(root / "model_server.py", [
     ("KINDS = (\"body\", \"scene\", \"gait\", \"face\")",
-     "import scene_windows  # scene_patch.py\n"
-     "KINDS = (\"body\", \"scene\", \"gait\", \"face\") + ((\"action\",) if scene_windows.ACTION else ())"),
-    ("        compiled[kind] = core.compile_model(core.read_model(paths[kind]), device)\n",
-     "        if kind == \"action\":  # scene_patch.py: static shape (NPU needs it), own device; never the CPU (user rule)\n"
-     "            _m = core.read_model(paths[kind])\n"
-     "            _m.reshape([1, 16, 3, 224, 224])\n"
-     "            compiled[kind] = core.compile_model(_m, scene_windows.ACTION_DEVICE)\n"
-     "        else:\n"
-     "            compiled[kind] = core.compile_model(core.read_model(paths[kind]), device)\n"),
+     "import scene_windows  # scene_patch.py\nKINDS = (\"body\", \"scene\", \"gait\", \"face\")"),
+    ("    served = {k: 0 for k in KINDS}\n",
+     "    served = {k: 0 for k in KINDS}\n    action_unavailable = False\n"),
     ("        queues[kind].start_async({0: tensor}, (cam, rid))\n",
-     "        if kind == \"action\":  # 16 uint8 RGB crops from the camera process -> the model's normalized input\n"
+     "        if kind == \"action\":\n"
+     "            if kind not in queues and not action_unavailable:\n"
+     "                try:\n"
+     "                    action_device = scene_windows.ACTION_DEVICE\n"
+     "                    if action_device.upper().split(\".\")[0] not in (\"GPU\", \"NPU\"):\n"
+     "                        raise ValueError(\"action model requires an explicit GPU or NPU device\")\n"
+     "                    model = core.read_model(paths[kind])\n"
+     "                    model.reshape([1, 16, 3, 224, 224])\n"
+     "                    compiled[kind] = core.compile_model(model, action_device)\n"
+     "                    action_queue = ov.AsyncInferQueue(compiled[kind], 4)\n"
+     "                    action_queue.set_callback(done)\n"
+     "                    queues[kind] = action_queue\n"
+     "                    served[kind] = 0\n"
+     "                except Exception as exc:\n"
+     "                    action_unavailable = True\n"
+     "                    print(f\"action model unavailable: {exc}\", flush=True)\n"
+     "            if action_unavailable:\n"
+     "                responses[cam].put((rid, None))\n"
+     "                continue\n"
      "            tensor = scene_windows.action_input(tensor)\n"
      "        queues[kind].start_async({0: tensor}, (cam, rid))\n"),
 ])
@@ -112,33 +122,20 @@ patch(root / "event_worker_shm.py", [
     ("    secondary_policy = os.getenv(\"POLICY_SECONDARY_RATE\") == \"1\"\n    id_models = (v8.body, v8.gait, v8.scene)\n",
      "    secondary_policy = os.getenv(\"POLICY_SECONDARY_RATE\") == \"1\"\n"
      "    import scene_windows  # scene_patch.py\n"
-     "    scene_worker = scene_windows.start_worker(name, paths, v8.bindings, v8.zones)  # None: no scene_search use case\n"
-     "    if scene_worker is not None:  # the scene windows replace her interval/trigger scene samples\n"
-     "        v8.scene = None\n"
+     "    scene_worker = scene_windows.configure_worker(None, name, paths, v8)\n"
+     "    v8.scene = scene_windows.scene_search_model(v8, v8.scene)\n"
      "    from pipeline.v8_events import utc as _scene_utc\n"
-     "    motion_gate_on = os.getenv(\"MOTION_GATE\", \"1\") != \"0\"  # scene windows follow the gate (2026-12-04)\n"
      "    id_models = (v8.body, v8.gait, v8.scene)\n"),
-    # main loop: finished windows -> scene_sample packages (her V8 code used from this thread only)
+    ("                    _status.camera_status(message[1], message[2], session)\n",
+     "                    _status.camera_status(message[1], message[2], session)\n"
+     "                    scene_windows.stream_status(scene_worker, v8, message[1])\n"),
+    # Main loop owns the delivery connection.
     ("        newest = int(H[0])\n        if newest > last_main:\n",
-     "        scene_windows.emit(scene_worker, v8, _scene_utc, quiet_count[0] if motion_gate_on else None)\n"
+     "        scene_windows.emit(scene_worker, v8, _scene_utc)\n"
      "        newest = int(H[0])\n        if newest > last_main:\n"),
-])
-
-# multipart: every evidence part with its own content type (a clip is video/mp4, not image/jpeg)
-_TYPES = ('_types = {e["part_name"]: e["metadata"]["content_type"] for e in request["manifest"].get("evidence", [])}')
-patch(root / "v8code" / "pipeline" / "sentinel_v8_handoff.py", [
-    ('    for part_name, body in request["evidence_parts"]:\n        chunks.extend([\n',
-     '    ' + _TYPES + '  # scene_patch.py\n'
-     '    for part_name, body in request["evidence_parts"]:\n        chunks.extend([\n'),
-    ('            f"filename=\\"{part_name}.jpg\\"\\r\\nContent-Type: image/jpeg\\r\\n\\r\\n".encode("ascii"),\n',
-     '            f"filename=\\"{part_name}.{\'mp4\' if _types.get(part_name) == \'video/mp4\' else \'jpg\'}\\"\\r\\n"\n'
-     '            f"Content-Type: {_types.get(part_name, \'image/jpeg\')}\\r\\n\\r\\n".encode("ascii"),\n'),
-])
-patch(root / "pkgshm.py", [
-    ('        for part_name, body in request["evidence_parts"]:\n            parts.extend(',
-     '        ' + _TYPES + '  # scene_patch.py\n'
-     '        for part_name, body in request["evidence_parts"]:\n            parts.extend('),
-    ('                          f"filename=\\"{part_name}.jpg\\"\\r\\nContent-Type: image/jpeg\\r\\n\\r\\n".encode("ascii"),\n',
-     '                          f"filename=\\"{part_name}.{\'mp4\' if _types.get(part_name) == \'video/mp4\' else \'jpg\'}\\"\\r\\n"\n'
-     '                          f"Content-Type: {_types.get(part_name, \'image/jpeg\')}\\r\\n\\r\\n".encode("ascii"),\n'),
+    ("    del H\n",
+     "    if scene_worker is not None:\n"
+     "        scene_worker.stop()\n"
+     "        scene_windows.emit(scene_worker, v8, _scene_utc)\n"
+     "    del H\n"),
 ])

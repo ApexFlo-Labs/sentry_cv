@@ -7,6 +7,7 @@ outbox, retry queue, sequence allocator, credential, or Management uploader.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from datetime import datetime
 import hashlib
 import heapq
@@ -155,7 +156,7 @@ class V8HandoffClient:
                 raise ValueError("embedding references evidence outside package")
 
         manifest = {
-            "protocol_version": "1.0",
+            "protocol_version": "9.0",
             "package_id": str(uuid.uuid4()),
             "deployment_id": self.deployment_id,
             "observation": observation,
@@ -234,21 +235,29 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         self.sock.connect(self.socket_path)
 
 
-def _multipart(request: dict[str, Any]) -> tuple[bytes, str]:
-    boundary = "sentry-v8-" + request["manifest"]["package_id"].replace("-", "")
+def multipart_chunks(request: dict[str, Any]) -> tuple[list[bytes], str]:
+    boundary = "sentry-v9-" + request["manifest"]["package_id"].replace("-", "")
     chunks = [
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"manifest\"\r\n"
         "Content-Type: application/json\r\n\r\n".encode("ascii"),
         canonical_json_bytes(request["manifest"]), b"\r\n",
     ]
+    types = {entry["part_name"]: entry["metadata"]["content_type"] for entry in request["manifest"]["evidence"]}
     for part_name, body in request["evidence_parts"]:
+        media = types[part_name]
+        extension = {"image/jpeg": "jpg", "image/png": "png", "video/mp4": "mp4"}.get(media, "bin")
         chunks.extend([
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"{part_name}\"; "
-            f"filename=\"{part_name}.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".encode("ascii"),
+            f"filename=\"{part_name}.{extension}\"\r\nContent-Type: {media}\r\n\r\n".encode("ascii"),
             body, b"\r\n",
         ])
     chunks.append(f"--{boundary}--\r\n".encode("ascii"))
-    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+    return chunks, f"multipart/form-data; boundary={boundary}"
+
+
+def _multipart(request: dict[str, Any]) -> tuple[bytes, str]:
+    chunks, content_type = multipart_chunks(request)
+    return b"".join(chunks), content_type
 
 
 @dataclass
@@ -337,6 +346,29 @@ class V8HandoffScheduler:
                         connection.send({"accepted": False, "reason": str(exc)[:120]})
                     except (BrokenPipeError, OSError):
                         pass
+
+    def submit_enrollment(self, manifest, evidence_parts):
+        """Wait for the same scheduler workers used by normal camera observations."""
+        completion = Future()
+        observation = manifest["observation"]
+        request = {
+            "manifest": manifest, "evidence_parts": evidence_parts,
+            "digest": package_digest(manifest, evidence_parts),
+            "size_bytes": len(canonical_json_bytes(manifest)) + sum(
+                len(name.encode()) + len(body) + 2 for name, body in evidence_parts),
+            "priority": PRIORITY_DURABLE, "replaceable": False, "semantic_key": None,
+            "observed_timestamp": _observed_timestamp(observation["observed_at"]),
+            "camera_id": observation["camera_id"], "completion": completion,
+        }
+        accepted, reason = self._admit(request)
+        if not accepted:
+            return {"status": 0, "ok": False, "reason": reason}
+        while not self.stop_requested.is_set():
+            try:
+                return completion.result(timeout=.5)
+            except FutureTimeout:
+                continue
+        return {"status": 0, "ok": False, "reason": "scheduler_stopped"}
 
     def _admit(self, request: dict[str, Any]) -> tuple[bool, str]:
         size = int(request["size_bytes"])
@@ -427,8 +459,11 @@ class V8HandoffScheduler:
             retained = self._take()
             if retained is None:
                 continue
+            completion = retained.request.get("completion")
+            result = {"status": 0, "ok": False, "reason": "delivery_handoff_exhausted"}
             try:
                 outcome = self._deliver(retained.request)
+                result = {"status": 201 if outcome == "durable" else 200, "ok": True, "reason": outcome}
                 with self.condition:
                     self.counters[outcome] = int(self.counters.get(outcome, 0)) + 1
                     self.last_error = None
@@ -442,6 +477,8 @@ class V8HandoffScheduler:
                     self.counters["exhausted"] += 1
                     self.last_error = str(exc)[:256]
             finally:
+                if completion is not None:
+                    completion.set_result(result)
                 with self.condition:
                     self._release(retained)
                     self._snapshot_locked()
@@ -456,25 +493,30 @@ class V8HandoffScheduler:
                 self.stop_requested.wait(RETRY_DELAYS_SECONDS[attempt - 1])
             connection = _UnixHTTPConnection(self.socket_path, REQUEST_TIMEOUT_SECONDS)
             try:
-                connection.request("POST", "/v1/packages", body=body, headers={
+                connection.request("POST", "/v9/packages", body=body, headers={
                     "Content-Type": content_type,
                     "Content-Length": str(len(body)),
                 })
                 response = connection.getresponse()
                 response_body = response.read(MAX_REQUEST_BYTES + 1)
-                payload = json.loads(response_body or b"{}")
-            except (OSError, TimeoutError, http.client.HTTPException, ValueError) as exc:
+            except (OSError, TimeoutError, http.client.HTTPException) as exc:
                 last_error = f"{type(exc).__name__}:{exc}"
                 continue
             finally:
                 connection.close()
 
+            try:
+                payload = json.loads(response_body) if len(response_body) <= MAX_REQUEST_BYTES else None
+            except ValueError:
+                payload = None
             if response.status in (200, 201):
                 expected = "duplicate" if response.status == 200 else "durable"
                 self._validate_ack(payload, request["manifest"], expected)
                 return expected
             error = payload.get("error") if isinstance(payload, dict) else None
-            retryable = bool((error or {}).get("retryable"))
+            retryable = isinstance(error, dict) and error.get("retryable") is True
+            if not isinstance(error, dict):
+                error = {}
             code = str((error or {}).get("code") or f"http_{response.status}")
             last_error = f"{response.status}:{code}"
             if response.status in (429, 503) and retryable:
@@ -487,7 +529,7 @@ class V8HandoffScheduler:
     @staticmethod
     def _validate_ack(payload: dict[str, Any], manifest: dict[str, Any],
                       expected_status: str) -> None:
-        if payload.get("status") != expected_status:
+        if not isinstance(payload, dict) or payload.get("status") != expected_status:
             raise RuntimeError("delivery-agent acknowledgement status mismatch")
         if payload.get("package_id") != manifest["package_id"]:
             raise RuntimeError("delivery-agent package_id mismatch")

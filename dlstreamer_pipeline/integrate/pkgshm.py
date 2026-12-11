@@ -95,17 +95,9 @@ def patch_multipart(hv):
     orig = hv._multipart
 
     def chunks(request):
-        boundary = "sentry-v8-" + request["manifest"]["package_id"].replace("-", "")
-        parts = [f"--{boundary}\r\nContent-Disposition: form-data; name=\"manifest\"\r\n"
-                 "Content-Type: application/json\r\n\r\n".encode("ascii"),
-                 hv.canonical_json_bytes(request["manifest"]), b"\r\n"]
-        for part_name, body in request["evidence_parts"]:
-            parts.extend([f"--{boundary}\r\nContent-Disposition: form-data; name=\"{part_name}\"; "
-                          f"filename=\"{part_name}.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".encode("ascii"),
-                          body, b"\r\n"])
-        parts.append(f"--{boundary}--\r\n".encode("ascii"))
-        b = Body(parts)
-        b.total = sum(map(memoryview.__len__, map(memoryview, parts)))
-        return b, f"multipart/form-data; boundary={boundary}"
+        parts, content_type = hv.multipart_chunks(request)
+        body = Body(parts)
+        body.total = sum(map(memoryview.__len__, map(memoryview, parts)))
+        return body, content_type
     hv._multipart = chunks
     hv._multipart_orig = orig

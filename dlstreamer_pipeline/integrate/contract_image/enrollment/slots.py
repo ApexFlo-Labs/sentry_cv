@@ -3,6 +3,7 @@
 Pure Python + numpy. No model code, no imports from the live pipeline.
 """
 import os
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -121,53 +122,65 @@ class SlotBoard:
         self.cfg = cfg or Gates()
         self._offered = {}                      # slot -> Candidate
         self._approved = {s: [] for s in SLOTS}  # slot -> [Candidate]
-        self._rejected = {s: [] for s in SLOTS}  # slot -> [embedding]
-        self._seen = {}                         # candidate_id -> Candidate
+        self._rejected = {s: deque(maxlen=32) for s in SLOTS}
 
     def _full(self, slot):
         return len(self._approved[slot]) >= SLOTS[slot].keep
 
+    def _duplicate(self, candidate):
+        return any(candidate.frame_pts == approved.frame_pts or candidate.crop_jpeg == approved.crop_jpeg
+                   or _cos(candidate.embedding, approved.embedding) >= self.cfg.dup_cosine
+                   for approved in self.approved())
+
     def offer(self, c):
-        if c.slot not in SLOTS or self._full(c.slot):
+        if c.slot not in SLOTS or self._full(c.slot) or self._duplicate(c):
             return False
-        thr = self.cfg.dup_cosine
-        for lst in self._approved.values():
-            if any(_cos(c.embedding, a.embedding) >= thr for a in lst):
-                return False
-        if any(_cos(c.embedding, e) >= thr for e in self._rejected[c.slot]):
+        if any(_cos(c.embedding, e) >= self.cfg.dup_cosine for e in self._rejected[c.slot]):
             return False
         cur = self._offered.get(c.slot)
         if cur is not None and c.score <= cur.score:
             return False
         self._offered[c.slot] = c
-        self._seen[c.candidate_id] = c
         return True
 
-    def _check(self, cid):
-        c = self._seen.get(cid)
-        if c is None:
-            return None, "unknown_candidate"
-        if any(a.candidate_id == cid for a in self._approved[c.slot]):
-            return None, "already_approved"
-        if self._offered.get(c.slot) is not c:
-            return None, "not_offered"
-        return c, None
-
     def approve(self, candidate_id):
-        c, err = self._check(candidate_id)
-        if err:
-            return err
-        del self._offered[c.slot]
-        self._approved[c.slot].append(c)
+        if any(c.candidate_id == candidate_id for c in self.approved()):
+            return "already_approved"
+        candidate = next((c for c in self._offered.values() if c.candidate_id == candidate_id), None)
+        if candidate is None:
+            return "unknown_candidate"
+        if self._full(candidate.slot):
+            return "slot_full"
+        if self._duplicate(candidate):
+            del self._offered[candidate.slot]
+            return "duplicate_crop"
+        del self._offered[candidate.slot]
+        self._approved[candidate.slot].append(candidate)
         return None
 
     def reject(self, candidate_id):
-        c, err = self._check(candidate_id)
-        if err:
-            return err
-        del self._offered[c.slot]
-        self._rejected[c.slot].append(c.embedding)
-        return None
+        for candidate in self.approved():
+            if candidate.candidate_id == candidate_id:
+                self._approved[candidate.slot] = [c for c in self._approved[candidate.slot] if c is not candidate]
+                self._rejected[candidate.slot].append(candidate.embedding)
+                return None
+        for slot, candidate in self._offered.items():
+            if candidate.candidate_id == candidate_id:
+                del self._offered[slot]
+                self._rejected[slot].append(candidate.embedding)
+                return None
+        return "unknown_candidate"
+
+    def candidates(self):
+        return self.approved() + list(self._offered.values())
+
+    def live_state(self):
+        return [{
+            "slot": slot, "capacity": SLOTS[slot].keep,
+            "candidates": [{"candidate_id": c.candidate_id, "state": "approved"} for c in self._approved[slot]]
+            + ([{"candidate_id": self._offered[slot].candidate_id, "state": "offered"}]
+               if slot in self._offered else []),
+        } for slot in SLOTS]
 
     def state(self):
         out = []
@@ -187,8 +200,15 @@ class SlotBoard:
     def approved(self):
         return [c for s in SLOTS for c in self._approved[s]]
 
+    def finish_error(self):
+        if len(self.approved()) < MIN_FINISH_CROPS:
+            return "insufficient_approved_crops"
+        if not self._approved["front"]:
+            return "front_required"
+        return None
+
     def can_finish(self):
-        return len(self.approved()) >= MIN_FINISH_CROPS and bool(self._approved["front"])
+        return self.finish_error() is None
 
     def next_missing(self):
         for s in SLOTS:
