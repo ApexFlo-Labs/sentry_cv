@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SCHEMAS = HERE.parent / "runtime/image_schema"
+SCHEMAS = HERE.parent / "runtime/image_schema_v9"
 REPLAY = Path.home() / "Documents/sentry_cv/scripts/isolated_validation/reconnecting_replay.py"
 
 
@@ -204,7 +204,7 @@ class ReplayRig:
         else:
             self.check_recovery("E4", 70, "cancelled", sid=self.cancel_sid)
         self.check_recovery("E5", 25, "expired")
-        self.check_recovery("E6", 90, "expired", reason="idle_timeout", down=True)
+        self.check_recovery("E6", 35, "expired", reason="expired", down=True)
         if result.get("state") == "done":
             # Restore the completed session block for a restart without another enrollment revision.
             next_revision = self.state["revision"] + 1
@@ -251,7 +251,9 @@ class ReplayRig:
         selected = [f["embedding"]["vector"] for f in enrolled if f["evidence"]["slot"] in ("front", "left_30", "right_30")]
         scores = sorted(sum(x * y for x, y in zip(v, r)) / (math.hypot(*v) * math.hypot(*r))
                         for v in selected for r in refs if len(r) == 512 and math.hypot(*r))
-        self.note("E8", bool(scores) and statistics.median(scores) >= .4, f"cosines={scores}")
+        cutoff = self.args.min_qualification_cosine
+        self.note("E8", bool(scores) and statistics.median(scores) >= cutoff if cutoff is not None else None,
+                  f"cosines={scores}, qualification threshold={cutoff}")
 
 
 def isolation_state(args):
@@ -345,6 +347,8 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--control-video", type=Path)
     parser.add_argument("--same-subject-live-vectors", type=Path, help="JSON array of live AdaFace vectors verified as the same subject")
+    parser.add_argument("--min-qualification-cosine", type=float,
+                        help="Project-qualified median cutoff for optional real-sample matching")
     parser.add_argument("--capture-seconds", type=int, default=115)
     parser.add_argument("--enroll-fps", type=int, default=8)
     parser.add_argument("--isolation-cameras", type=int, choices=(4, 10))

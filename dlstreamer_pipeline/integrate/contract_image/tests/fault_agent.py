@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import socketserver
+import struct
 import sys
 import threading
 import time
@@ -81,7 +82,11 @@ class FaultHandler(socketserver.StreamRequestHandler):
             body = self.rfile.read(int(headers.get("content-length", 0)))
             self._live(request[0], request[1], body)
             return
-        if request[:2] != ["POST", "/v1/packages"]:
+        if request[:2] == ["GET", "/v9/enrollment/live"]:
+            self._release()
+            self._websocket(headers)
+            return
+        if request[:2] not in (["POST", "/v1/packages"], ["POST", "/v9/packages"]):
             self._send(404, {"error": {"code": "not_found", "message": "not found", "retryable": False}})
             return
         body = self.rfile.read(int(headers["content-length"]))
@@ -179,6 +184,60 @@ class FaultHandler(socketserver.StreamRequestHandler):
         else:
             self._send(404, {"error": {"code": "not_found", "message": "not found", "retryable": False}})
 
+    def _websocket(self, headers):
+        """V9 fake relay. Only test commands and metadata are retained."""
+        key = headers.get("sec-websocket-key")
+        if self.mode_file.read_text().strip() == "live_down":
+            self._send(503, {"lane": "down"})
+            return
+        if self.live is None or not key or headers.get("upgrade", "").lower() != "websocket":
+            self._send(400, {"lane": "down"})
+            return
+        accept = base64.b64encode(hashlib.sha1(
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()).decode()
+        self.wfile.write(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                         f"Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode("ascii"))
+        after, session_id = -1, None
+        try:
+            while packed := self.rfile.read(2):
+                flags, length = packed
+                if not flags & 0x80 or not length & 0x80:
+                    return
+                length &= 0x7f
+                if length in (126, 127):
+                    length = int.from_bytes(self.rfile.read(2 if length == 126 else 8), "big")
+                if length > 2 * 1024 * 1024:
+                    return
+                mask, raw = self.rfile.read(4), self.rfile.read(length)
+                if len(mask) != 4 or len(raw) != length:
+                    return
+                payload = bytes(byte ^ mask[i % 4] for i, byte in enumerate(raw))
+                opcode = flags & 0x0f
+                if opcode == 8:
+                    self._ws_send(8, payload)
+                    return
+                if opcode == 9:
+                    self._ws_send(10, payload)
+                    continue
+                if opcode != 1:
+                    continue
+                message = json.loads(payload)
+                session_id = session_id or message["session_id"]
+                if message["session_id"] != session_id:
+                    return
+                self.live.receive(session_id, [message])
+                for command in self.live.commands(session_id, after, 0):
+                    after = command["seq"]
+                    self._ws_send(1, canonical({k: v for k, v in command.items() if k != "seq"}))
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+
+    def _ws_send(self, opcode, payload):
+        size = len(payload)
+        header = bytes((size,)) if size < 126 else (
+            b"\x7e" + struct.pack("!H", size) if size <= 65535 else b"\x7f" + struct.pack("!Q", size))
+        self.wfile.write(bytes((0x80 | opcode,)) + header + payload)
+
     def _log(self, record):
         with LOCK, self.attempts.open("a") as f:
             f.write(json.dumps(record) + "\n")
@@ -218,8 +277,9 @@ def _jpeg_size(data):
 
 
 def can_finish(slots):
-    """Finishing is allowed with at least 6 approved slots, one of them front."""
-    approved = [x.get("slot") for x in slots if isinstance(x, dict) and x.get("state") == "approved"]
+    """Finishing is allowed with at least 6 approved crops, one of them front."""
+    approved = [slot["slot"] for slot in slots
+                for candidate in slot.get("candidates", [slot]) if candidate.get("state") == "approved"]
     return len(approved) >= 6 and "front" in approved
 
 

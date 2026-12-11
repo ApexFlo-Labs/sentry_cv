@@ -166,7 +166,7 @@ class Rig:
             if enroll and cam in enroll:
                 item["enrollment"] = enroll[cam]
             cams.append(item)
-        return {"contract": "sentry-v8", "schema_version": "8.0", "edge_id": "edge-1", "deployment_id": "edge-1",
+        return {"contract": "sentry-v9", "schema_version": "9.0", "edge_id": "edge-1", "deployment_id": "edge-1",
                 "revision": revision, "cameras": cams}
 
     def apply(self, revision, enroll=None):
@@ -372,7 +372,7 @@ def test_container_restart_mid_session_marks_failed(rig):
 def test_two_blocks_rejected(rig):
     r = rig()
     err = r.apply(2, {"cam-01": new_block(), "cam-02": new_block()})
-    assert err and "enrollment_multiple_cameras" in err
+    assert err and ("enrollment_multiple_cameras" in err or "expected at most 1" in err)
     assert r.state.active_revision == 1 and ids(r.generated) == ["cam-01", "cam-02"] and r.cmds == []
 
 

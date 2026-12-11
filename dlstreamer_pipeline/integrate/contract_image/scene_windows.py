@@ -952,7 +952,7 @@ class V9Windows(threading.Thread):
         self.available = True
         self.analysis_slot = threading.Semaphore(1)
         self.pending = queue.Queue(maxsize=1)
-        self.done = queue.SimpleQueue()
+        self.done = queue.Queue(maxsize=16)
         self.stopped = threading.Event()
         self.models = threading.Thread(target=self._models, name=f"scene-v9-models-{name}", daemon=True)
 
@@ -1006,7 +1006,7 @@ class V9Windows(threading.Thread):
         window = V9Window(self.plan, str(uuid.uuid4()), self.start_pts, end_pts, first[0], first[1],
                           self.source_start, len(frames), ())
         if self.pressure or not self.analysis_slot.acquire(blocking=False):
-            self.done.put((window, None, None))
+            self._completed(window)
         else:
             window.frames = tuple(frames)
             self.pending.put_nowait(window)
@@ -1024,7 +1024,15 @@ class V9Windows(threading.Thread):
                 results = self._analyse(window)
             except Exception as exc:  # a missing semantic result cannot be represented as analysed
                 print(f"{self.name_}: V9 scene analysis failed: {exc}", flush=True)
-            self.done.put((window, clip, results))
+            self._completed(window, clip, results)
+
+    def _completed(self, window, clip=None, results=None):
+        try:
+            self.done.put_nowait((window, clip, results))
+        except queue.Full:
+            if window.frames:
+                self.analysis_slot.release()
+            # The camera process is already backlogged. Keep memory bounded while it catches up.
 
     def _clip(self, window):
         if window.source_start != int(self.ring.h[H_SOURCE_START]):
