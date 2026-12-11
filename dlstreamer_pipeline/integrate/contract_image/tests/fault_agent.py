@@ -273,11 +273,13 @@ class LiveLane:
             if not state["first"]:
                 state["first"] = True
                 for i, rule in enumerate(self.script):
-                    if rule.get("when") == "after_seconds":
+                    if rule.get("when") == "after_seconds" and rule.get("session_id", session) == session:
                         timer = threading.Timer(float(rule.get("value", 0)), self._timed, (session, i))
                         timer.daemon = True
                         timer.start()
             for i, rule in enumerate(self.script):
+                if rule.get("session_id", session) != session:
+                    continue
                 when = rule.get("when")
                 if when == "candidate" and message["type"] == "enrollment_candidate":
                     self._queue(state, session, rule, candidate_id=message["candidate_id"])

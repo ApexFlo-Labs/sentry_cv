@@ -15,13 +15,14 @@ import os
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
 
 from enrollment.loop import EXIT, idle_seconds, make_submit, run_session, write_status  # noqa: F401 (re-exported)
 
-PIPELINE = ("uridecodebin name=src ! vapostproc ! video/x-raw,format=BGRx ! videorate ! "
+PIPELINE = ("{source} ! vapostproc ! video/x-raw,format=BGRx ! videorate ! "
             "video/x-raw,framerate={fps}/1 ! appsink name=sink max-buffers=2 drop=true")
 PULL_TIMEOUT = 0.5
 RECONNECT_SECONDS = 2.0
@@ -87,10 +88,19 @@ def gst_frames(uri, fps):
     gi.require_version("GstVideo", "1.0")
     from gi.repository import Gst
     Gst.init(None)
+    address = urlsplit(uri)
+    is_tcp = address.scheme == "tcp"
+    source = ("tcpclientsrc name=src timeout=30 ! tsdemux ! decodebin3"
+              if is_tcp else "uridecodebin name=src")
     n = 0
     while True:
-        pipe = Gst.parse_launch(PIPELINE.format(fps=int(fps)))
-        pipe.get_by_name("src").set_property("uri", uri)
+        pipe = Gst.parse_launch(PIPELINE.format(source=source, fps=int(fps)))
+        src = pipe.get_by_name("src")
+        if is_tcp:
+            src.set_property("host", address.hostname)
+            src.set_property("port", address.port)
+        else:
+            src.set_property("uri", uri)
         sink, bus = pipe.get_by_name("sink"), pipe.get_bus()
         pipe.set_state(Gst.State.PLAYING)
         try:

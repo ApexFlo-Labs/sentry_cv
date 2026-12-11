@@ -77,6 +77,13 @@ echo "left out of the image: $(echo $UNUSED | wc -w) unused files"
 mkdir -p "$C/dls/worker-root/services/worker" "$C/dls/runtime"
 cp "$B/worker_root/services/worker/stream_fleet_openvino.py" "$C/dls/worker-root/services/worker/"
 cp -r "$B/runtime/traffic_pilot_runtime" "$B/runtime/image_schema" "$B/dls_entrypoint.py" "$C/dls/runtime/"
+cp "$B/enrollment_manager.py" "$B/face_gate.py" "$C/dls/runtime/"
+mkdir -p "$C/dls/runtime/enrollment"
+cp "$B"/enrollment/*.py "$C/dls/runtime/enrollment/"
+for model in group_ingest/secmodels/traffic-v11/face/openvino/{scrfd_500m.onnx,adaface_ir101_int8.xml,adaface_ir101_int8.bin} \
+             integrate/models/whenet_fp16.{xml,bin}; do
+  [ -s "$R/$model" ] || { echo "missing enrollment model: $model"; exit 1; }
+done
 
 echo "== 3. C parts (her build scripts' commands) against the base image's own libraries"
 if [ ! -f "$S/.done" ]; then

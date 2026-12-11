@@ -39,6 +39,11 @@ ENV TRAFFIC_PILOT_ROOT=/opt/dls-integrate/worker-root \
     SENTINEL_TELEMETRY_INTERVAL_SECONDS=2 \
     WORKER_CAMERA_INITIALIZATION_SECONDS=600 \
     APEX_API_PORT=8080
+# Enrollment is opt-in and runs as a separate process using the baked-in face models.
+ENV FACE_ENROLLMENT=0 ENROLL_FPS=8 ENROLL_SCRFD_DEVICE=GPU ENROLL_POSE_DEVICE=NPU ENROLL_EMBED_DEVICE=GPU \
+    ENROLL_SCRFD_PATH=/opt/dls-integrate/home/chandana_optimization/group_ingest/secmodels/traffic-v11/face/openvino/scrfd_500m.onnx \
+    ENROLL_WHENET_PATH=/opt/dls-integrate/home/chandana_optimization/integrate/models/whenet_fp16.xml \
+    ENROLL_ADAFACE_PATH=/opt/dls-integrate/home/chandana_optimization/group_ingest/secmodels/traffic-v11/face/openvino/adaface_ir101_int8.xml
 # her final configuration (run_best20.sh + run_full9.sh + run_integrate.sh defaults); test/measurement switches are not set
 ENV HANDOFF_PROCESS=1 HANDOFF_QUEUE=64 PIX_VIA_MAP=1 CFACES=1 POLICY_OURS=1 \
     PIX_JPEG=1 PIX_JPEG_OD=1 PIX_ON_DEMAND=1 PIX_LAZY=1 PIX_HELD=48 REGION_DECODE=1 PKG_SHM=1 \
