@@ -59,7 +59,8 @@ class ReplayRig:
 
     def start_process(self, name, *command):
         with (self.out / f"{name}.log").open("wb") as log:
-            proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            proc = subprocess.Popen(command, cwd=self.out, stdout=log, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
         self.processes.append(proc)
 
     def podman(self, *args, check=True):
@@ -76,13 +77,13 @@ class ReplayRig:
             {"when": "after_seconds", "value": self.cancel_after, "send": {"type": "cancel"}},
         ]))
         self.start_process("agent", sys.executable, str(HERE / "fault_agent.py"),
-                           "--socket", str(self.out / "delivery/agent.sock"), "--schemas", str(SCHEMAS),
+                           "--socket", "delivery/agent.sock", "--schemas", str(SCHEMAS),
                            "--log", str(self.out / "packages.jsonl"), "--status", str(self.out / "agent-status.json"),
                            "--mode-file", str(self.out / "mode"), "--attempts", str(self.out / "attempts.jsonl"),
                            "--live-log", str(self.out / "live.jsonl"), "--observations", str(self.out / "obs.jsonl"),
                            "--save-faces", str(self.out / "faces"), "--live-script", str(self.out / "script.json"))
         if not wait_for((self.out / "delivery/agent.sock").exists, 10):
-            raise RuntimeError("Fake agent did not open its socket")
+            raise RuntimeError(f"Fake agent did not open its socket. See {self.out / 'agent.log'}")
         for offset, camera in enumerate(self.state["cameras"]):
             fixture = self.args.control_video if offset else self.args.video
             port = self.args.replay_port + offset
@@ -90,7 +91,7 @@ class ReplayRig:
             camera["source"] = f"file:/run/secrets/sentinel/cameras/{filename}"
             camera.pop("enrollment", None)
             (self.out / "secrets" / filename).write_text(f"tcp://127.0.0.1:{port}\n")
-            self.start_process(f"replay-{port}", sys.executable, str(REPLAY), "--fixture", str(fixture),
+            self.start_process(f"replay-{port}", sys.executable, str(REPLAY), "--fixture", str(fixture.resolve()),
                                "--port", str(port))
         self.write_state()
         # Short passive scene interval is for measuring package continuity only.
@@ -277,14 +278,32 @@ def isolation_run(args, enrolling):
         rig.start()
         if not wait_for(lambda: all(rig.ready().get(c) == "healthy" for c in rig.camera_ids), 150):
             raise RuntimeError(f"Not all cameras became healthy: {rig.ready()}")
+        preview_at = None
         if enrolling:
             sid, _ = rig.begin(args.isolation_seconds + 120)
-            preview = lambda: any(r["message"].get("session_id") == sid and "invalid" not in r
-                                  and r["message"].get("type") == "enrollment_preview"
-                                  for r in json_lines(out / "live.jsonl"))
-            if not wait_for(lambda: preview() and rig.ready().get(rig.camera) == "enrolling", 75):
+
+            def preview_time():
+                if rig.ready().get(rig.camera) != "enrolling":
+                    return None
+                return next((r["t"] for r in json_lines(out / "live.jsonl")
+                             if r["message"].get("session_id") == sid and "invalid" not in r
+                             and r["message"].get("type") == "enrollment_preview"), None)
+
+            preview_at = wait_for(preview_time, 75)
+            if preview_at is None:
                 raise RuntimeError("Live enrollment frames did not arrive")
-        time.sleep(args.isolation_seconds)
+
+        def steady_start():
+            logs = rig.podman("logs", "--tail", "200", rig.name)
+            match = re.search(r"STEADY window starts .*epoch (\d+\.\d+)", logs.stdout + logs.stderr)
+            return float(match[1]) if match else None
+
+        steady_at = wait_for(steady_start, 80)
+        if steady_at is None:
+            raise RuntimeError("Engine did not start steady-state sampling")
+        if preview_at is not None and preview_at > steady_at:
+            raise RuntimeError("Enrollment became active after steady-state sampling started")
+        time.sleep(max(0, steady_at + args.isolation_seconds - time.time()))
         expected = {cam: "enrolling" if enrolling and cam == rig.camera else "healthy" for cam in rig.camera_ids}
         if rig.ready() != expected:
             raise RuntimeError(f"Camera states at end of isolation sample: {rig.ready()}")
