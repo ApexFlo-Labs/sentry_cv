@@ -25,6 +25,7 @@ for _p in (str(_CI / "runtime"), str(_CI)):
         sys.path.insert(0, _p)
 
 import dls_entrypoint as dls  # noqa: E402
+from enrollment_manager import Session  # noqa: E402
 from traffic_pilot_runtime import solution_image_entrypoint as sie  # noqa: E402
 
 CAMS = ("cam-01", "cam-02")
@@ -687,8 +688,10 @@ def test_finish_during_after_apply_does_not_queue_same_id(rig, monkeypatch):
 
 def test_exit_of_old_process_does_not_end_replacement_session(rig):
     r = rig(enabled=False)
-    old = SimpleNamespace(camera_id="cam-01", done=False)
-    new = SimpleNamespace(camera_id="cam-01", proc=None, done=False, since=time.monotonic())
+    desired = r.reloader.active_desired
+    camera = desired.cameras[0]
+    old = Session(camera, new_block(), desired, r.tmp / "old.json", "old", 0)
+    new = Session(camera, new_block(), desired, r.tmp / "new.json", "new", 0)
 
     def poll():
         old.done = True  # a concurrent revision stopped and replaced this session
