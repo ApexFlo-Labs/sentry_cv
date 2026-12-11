@@ -281,8 +281,8 @@ def _restart_dead_workers(sup, stop_event):
             return
         try:
             with _APPLY:
-                if sup.process is proc:  # no new revision was applied meanwhile
-                    _restore_worker(sup, last)
+                if not stop_event.is_set() and sup.process is proc:
+                    _restore_worker(sup, sup._last_good)  # an in-place revision may have applied during backoff
             backoff = 5.0
         except Exception:  # noqa: BLE001
             log.exception("worker restart failed", extra={"event": "worker_restart_failed"})

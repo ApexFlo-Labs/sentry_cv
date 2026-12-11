@@ -218,6 +218,7 @@ class EnrollmentManager:
         sha = hashlib.sha256(raw).hexdigest()
         cams = {c.camera_id: c for c in desired.cameras}
         with self._lock:
+            wanted = self._wanted(self._blocks(desired), time.time())  # a session may have finished during prepare
             for cam, block in wanted.items():
                 session = self._sessions.get(cam)
                 if session is not None:
@@ -267,7 +268,8 @@ class EnrollmentManager:
 
     def _launch(self, s):
         with self._lock:
-            if s.done or s.proc is not None or self._stop.is_set():  # stop() snapshots under this lock
+            if (s.done or s.session_id in self._ended or self._sessions.get(s.camera_id) is not s
+                    or s.proc is not None or self._stop.is_set()):  # stop() snapshots under this lock
                 return
             started = self._load("started.json")
             started[s.session_id] = {"camera_id": s.camera_id, "started_at": _iso(time.time())}
@@ -323,12 +325,6 @@ class EnrollmentManager:
                  extra={"event": "enrollment_session_ended", "camera_id": s.camera_id, "session_id": s.session_id,
                         "state": state, "reason": reason, "exit_code": code})
 
-    def on_exit(self, camera_id, code):
-        with self._lock:
-            s = self._sessions.get(camera_id)
-        if s is not None:
-            self._finish(s, code)
-
     def _terminate(self, proc):
         if proc is None or proc.poll() is not None:
             return
@@ -383,7 +379,7 @@ class EnrollmentManager:
                 continue
             code = s.proc.poll()
             if code is not None:
-                self.on_exit(s.camera_id, code)
+                self._finish(s, code)
             elif s.term_at is None and now >= s.expires + self.kill_after:
                 log.error("enrollment process still running past expires_at; stopping it",
                           extra={"event": "enrollment_supervisor_timeout", "camera_id": s.camera_id,

@@ -641,3 +641,64 @@ def test_camera_return_retries_after_files_already_include_camera(rig, monkeypat
     assert wait_for(lambda: len(attempted) >= 2 and not r.mgr._return_due)
     assert attempted[0] == attempted[1]
     assert r.confirmed_with("cam-01")
+
+
+def test_recovery_reloads_last_good_after_backoff(monkeypatch):
+    old = (SimpleNamespace(revision=1), None, None)
+    updated = (SimpleNamespace(revision=2), None, None)
+    sup = SimpleNamespace(process=SimpleNamespace(poll=lambda: 1, returncode=1), _last_good=old)
+    restored = []
+
+    class StopEvent:
+        def wait(self, *_):
+            if restored:
+                return True
+            if not getattr(self, "polled", False):
+                self.polled = True
+            else:
+                sup._last_good = updated
+            return False
+
+        def is_set(self):
+            return False
+
+    monkeypatch.setattr(dls, "_restore_worker", lambda _, last: restored.append(last))
+    dls._restart_dead_workers(sup, StopEvent())
+    assert restored == [updated]
+
+
+def test_finish_during_after_apply_does_not_queue_same_id(rig, monkeypatch):
+    r = rig()
+    block = new_block()
+    assert r.apply(2, {"cam-01": block}) is None
+    assert wait_for(lambda: r.cmds)
+    session = r.mgr._sessions["cam-01"]
+
+    def finish_before_queue(*_):
+        r.mgr._stop_session(session, "cancelled", "operator_cancelled")
+
+    monkeypatch.setattr(r.mgr, "prepare", finish_before_queue)
+    with dls._APPLY:
+        r.mgr.after_apply(r.reloader.active_desired, released=True)
+        assert r.mgr.camera_state("cam-01") is None
+    assert wait_for(lambda: r.confirmed_with("cam-01"))
+    assert len(r.cmds) == 1
+
+
+def test_exit_of_old_process_does_not_end_replacement_session(rig):
+    r = rig(enabled=False)
+    old = SimpleNamespace(camera_id="cam-01", done=False)
+    new = SimpleNamespace(camera_id="cam-01", proc=None, done=False, since=time.monotonic())
+
+    def poll():
+        old.done = True  # a concurrent revision stopped and replaced this session
+        r.mgr._sessions["cam-01"] = new
+        return 0
+
+    old.proc = SimpleNamespace(poll=poll)
+    r.mgr._sessions["cam-01"] = old
+    try:
+        r.mgr._step()
+        assert r.mgr._sessions["cam-01"] is new and not new.done
+    finally:
+        r.mgr._sessions.clear()
