@@ -52,6 +52,7 @@ class ReplayRig:
         self.cancel_after = cancel_after or args.capture_seconds
         self.name = f"dlsint-enrollment-{uuid.uuid4().hex[:8]}"
         self.capture_sid = str(uuid.uuid4())
+        self.cancel_sid = str(uuid.uuid4())
         self.processes = []
         self.created = False
         self.results = {}
@@ -71,6 +72,7 @@ class ReplayRig:
         (self.out / "script.json").write_text(json.dumps([
             {"when": "candidate", "session_id": self.capture_sid, "send": {"type": "approve"}},
             {"when": "can_finish", "session_id": self.capture_sid, "send": {"type": "finish"}},
+            {"when": "after_seconds", "session_id": self.cancel_sid, "value": 8, "send": {"type": "cancel"}},
             {"when": "after_seconds", "value": self.cancel_after, "send": {"type": "cancel"}},
         ]))
         self.start_process("agent", sys.executable, str(HERE / "fault_agent.py"),
@@ -190,8 +192,16 @@ class ReplayRig:
         self.note("E1", enrolling_at is not None and len(ticks) >= 2 and max_gap <= 10,
                   f"enrolling={enrolling_at is not None}, other camera accepted {len(ticks)} packages, max gap {max_gap:.2f}s")
         self.check_package(sid, start, result)
-        self.note("E3", self.resumed(ended_at), f"camera resumed after state {result.get('state')}")
-        self.check_recovery("E4", self.args.capture_seconds + 70, "cancelled")
+        if result.get("state") == "done":
+            self.note("E3", self.resumed(ended_at), "camera returned after a completed enrollment")
+        else:
+            self.note("E3", None, "return after a finished package requires E2")
+        if result.get("state") == "cancelled":
+            resumed = self.resumed(ended_at)
+            no_package = not self.attempts(self.camera, start, "face_enrollment")
+            self.note("E4", resumed and no_package, f"operator cancel in capture trial, camera resumed={resumed}")
+        else:
+            self.check_recovery("E4", 70, "cancelled", sid=self.cancel_sid)
         self.check_recovery("E5", 25, "expired")
         self.check_recovery("E6", 90, "expired", reason="idle_timeout", down=True)
         if result.get("state") == "done":
@@ -212,8 +222,8 @@ class ReplayRig:
         else:
             self.note("E7", None, "requires a real completed package from E2")
 
-    def check_recovery(self, label, expires, state, reason=None, down=False):
-        sid, start = self.begin(expires, down)
+    def check_recovery(self, label, expires, state, reason=None, down=False, sid=None):
+        sid, start = self.begin(expires, down, sid=sid)
         result = self.ended(sid, expires + 55)
         resumed = self.resumed(result.get("ended_epoch", start))
         duration = result.get("ended_epoch", 0) - start
