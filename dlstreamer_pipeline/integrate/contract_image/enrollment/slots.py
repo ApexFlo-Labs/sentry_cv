@@ -7,8 +7,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-# Sign conventions in ONE place each (verify on the fixture in Task 9).
-LEFT_YAW_SIGN = -1   # left = negative WHENet yaw
+# Pose values use the camera view. EnrollmentModels converts WHENet's raw yaw.
+LEFT_YAW_SIGN = -1   # left = negative camera-view yaw
 UP_PITCH_SIGN = 1    # up = positive pitch
 
 MIN_FINISH_CROPS = 6

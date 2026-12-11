@@ -128,7 +128,8 @@ class EnrollmentModels:
         yaw, roll, pitch = float(out[0]), float(out[1]), float(out[2])
         if not all(np.isfinite([yaw, roll, pitch])):
             raise ValueError("head pose not finite")
-        return pitch, yaw, roll
+        # Raw WHENet yaw is negative for a face pointing right in the camera view.
+        return pitch, -yaw, roll
 
     def chip(self, bgr, face):
         """112x112 aligned face, same call as the live clear-face gate (whole frame as crop and person bound)."""

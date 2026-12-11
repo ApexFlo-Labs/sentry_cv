@@ -16,9 +16,9 @@ ADA = REPO / "models/traffic-v11/face/openvino/adaface_ir101_int8.xml"
 WHENET = REPO / "dlstreamer_pipeline/integrate/models/whenet_fp16.xml"
 
 # Timestamps measured with this module (see fixtures/README.md).
-TURN_DETECT_T = 43.0    # exactly one face, width 169 px, yaw -49
-TURN_SIDE_T = 43.0      # |yaw| > 40
-FRONT = ("turn.mkv", 39.0)  # largest face yaw -2 (a second, small background face is also present)
+TURN_DETECT_T = 43.0    # exactly one face, width 169 px
+TURN_SIDE_T = 43.0      # face points toward the right edge of the image
+FRONT = ("turn.mkv", 39.0)  # largest face near frontal; a small background face is also present
 
 from enrollment.faces import EnrollmentModels  # noqa: E402
 
@@ -118,7 +118,7 @@ def test_pose_front_vs_side(models):
     sb = frame_at("turn.mkv", TURN_SIDE_T)
     _, yaw_s, _ = models.pose(sb, best(models, sb).box)
     assert abs(yaw_f) < 15, yaw_f
-    assert abs(yaw_s) > 40, yaw_s
+    assert yaw_s > 40, yaw_s
 
 
 def test_chip_matches_live_alignment(models):
