@@ -152,5 +152,29 @@ if len(sys.argv) > 3:
             assert not errors, f"{name}: {errors[0].message}"
     print("package check PASS (2026-12-07): changed zone only (crop, no clip), full frame only (frame, no clip), "
           "both with clip (zone points at it): all match the contract")
+if len(sys.argv) > 3:  # 2026-12-17: one time rule for the window; a (re)connect burst never puts the window in the future
+    from datetime import datetime
+    T = lambda x: datetime.fromisoformat(x.replace("Z", "+00:00")).timestamp()  # noqa: E731
+    now = time.time_ns()
+    burst = [(i * 200_000_000, now - 600_000_000 + i * 30_000_000, np.full((H, W, 3), i, dtype=np.uint8)) for i in range(20)]
+    bw = sw.SceneWindow("cam01", burst, 0, 4_000_000_000)
+    for i in sw.pick(20, 4):
+        v = rng.normal(size=768).astype(np.float32)
+        bw.siglip.append((burst[i][0], v / np.linalg.norm(v)))
+    _, bw.action_pts = sw.action_crops(burst)
+    bw.action = win.action
+    sent.clear()
+    assert sw._emit_window(v8, bw, utc) == 1
+    bev, bmedia, bembs = sent[0]
+    b0, b1 = T(bev["window"]["started_at"]), T(bev["window"]["ended_at"])
+    last = burst[-1][1] / 1e9
+    assert b1 <= time.time() and abs(b1 - last) < 0.25, (b1, last)  # ends at its last frame's arrival, never in the future
+    caps = sorted(T(e["captured_at"]) for e in bembs) + [T(m[0]["captured_at"]) for m in bmedia]
+    assert all(b0 <= c <= b1 for c in caps), "picture and vectors inside the window"
+    span = T(bev["action"]["frames_ended_at"]) - T(bev["action"]["frames_started_at"])
+    assert span > 2.5, f"action frames keep their video spacing ({span:.2f} s, not squeezed into the 0.6 s burst)"
+    assert abs((b1 - b0) - 4.0) < 0.3 and T(bev["observed_at"]) == b1
+    print("time check PASS (2026-12-17): burst after a (re)connect: window ends at its last frame, frames keep their "
+          f"video spacing (action frames {span:.2f} s), nothing in the future")
 print("SELFTEST PASS")
 os._exit(0)

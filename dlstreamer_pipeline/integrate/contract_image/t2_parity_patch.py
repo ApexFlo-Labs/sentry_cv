@@ -179,7 +179,7 @@ patch(root / "gatesc" / "cgates.c", [
     ("    int jpeg;  /* pix branch carries GPU-encoded JPEG (vajpegenc): copy the bytes, slot int64 [5] = length */\n"
      "} Reader;\n",
      "    int jpeg;  /* pix branch carries GPU-encoded JPEG (vajpegenc): copy the bytes, slot int64 [5] = length */\n"
-     "    long long in_pts[64], in_wall[64]; long in_w;  /* T2 parity E: wall time each frame entered the branch */\n"
+     "    long long in_pts[4096], in_wall[4096]; long in_w;  /* T2 parity E: wall time each frame entered the branch (2026-12-17: 64 -> 4096, a backlog no longer falls back to the output time) */\n"
      "} Reader;\n"),
     ("    sh[4] = len;\n"
      "    __atomic_store_n(&sh[0], n, __ATOMIC_RELEASE);\n"
@@ -187,14 +187,15 @@ patch(root / "gatesc" / "cgates.c", [
      "    sh[4] = len;\n"
      "    {   /* T2 parity E: arrival wall time of this frame (latest entry with the same PTS), 0 if not found */\n"
      "        long long arrival = 0;\n"
-     "        for (int i = 0; i < 64; i++) if (r->in_pts[i] == pts && r->in_wall[i] > arrival) arrival = r->in_wall[i];\n"
+     "        long w = __atomic_load_n(&r->in_w, __ATOMIC_RELAXED);  /* newest first: the first match is the latest entry */\n"
+     "        for (long k = 1; k <= 4096 && k <= w; k++) { long i = (w - k) & 4095; if (r->in_pts[i] == pts) { arrival = r->in_wall[i]; break; } }\n"
      "        sh[5] = arrival;\n"
      "    }\n"
      "    __atomic_store_n(&sh[0], n, __ATOMIC_RELEASE);\n"
      "    __atomic_store_n(&hdr(r)[hdr_seq], n, __ATOMIC_RELEASE);\n"),
     ("    __atomic_add_fetch(&hdr(r)[3], 1, __ATOMIC_RELAXED);\n",
      "    __atomic_add_fetch(&hdr(r)[3], 1, __ATOMIC_RELAXED);\n"
-     "    {   long i = __atomic_fetch_add(&r->in_w, 1, __ATOMIC_RELAXED) & 63;  /* T2 parity E */\n"
+     "    {   long i = __atomic_fetch_add(&r->in_w, 1, __ATOMIC_RELAXED) & 4095;  /* T2 parity E */\n"
      "        r->in_wall[i] = now_ns(CLOCK_REALTIME); r->in_pts[i] = buf_pts(info->data); }\n"),
 ])
 # D (event side): a quiet frame from the motion gate -> V8EventPipeline.process_quiet + camera status counters.
@@ -210,7 +211,7 @@ patch(root / "event_worker_shm.py", [
      "\n"
      "    def arrival_s(arrival, t_real):\n"
      "        \"\"\"T2 parity E: wall time the frame arrived (stamped by the C reader), else the output time.\"\"\"\n"
-     "        if arrival > 0 and 0 <= t_real - arrival < 30_000_000_000:\n"
+     "        if arrival > 0 and 0 <= t_real - arrival < 300_000_000_000:\n"
      "            return arrival / 1e9\n"
      "        return t_real / 1e9\n"),
     ("                pts, t_real, lat, text = got\n",

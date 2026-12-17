@@ -1227,10 +1227,14 @@ def _emit_window(v8, w, utc):
     if not bindings:
         return 0
     frame_s = 1.0 / FPS
-    times = {pts: t_real / 1e9 for pts, t_real, _ in w.frames}
-    p0, r0 = w.frames[0][0], w.frames[0][1] / 1e9
-    real = lambda pts: r0 + (pts - p0) / 1e9  # noqa: E731  stream time -> wall clock (same camera timeline)
-    t_start, t_end = real(w.start_pts), real(w.end_pts)
+    # 2026-12-17: ONE rule for every time of the window (edges, picture, vectors, action frames): stream time, anchored
+    # at the arrival of the window's LAST frame. Before, the edges were anchored at the FIRST frame while the frames kept
+    # their own arrival times: after a (re)connect, buffered video arrives in a burst, so the frames were squeezed into
+    # ~0.6 s and the window end landed up to 2 s in the future. Never later than now.
+    p1, r1 = w.frames[-1][0], w.frames[-1][1] / 1e9
+    real = lambda pts: r1 - (p1 - pts) / 1e9  # noqa: E731  stream time -> wall clock (same camera timeline)
+    times = {pts: real(pts) for pts, _, _ in w.frames}
+    t_start, t_end = real(w.start_pts), min(real(w.end_pts), max(time.time(), r1))  # never before its last frame
     fid = lambda pts: f"{v8.frame_base}:scene:{pts // 1000000}"  # noqa: E731  stream time in ms (F26: bounded id)
     mid_pts, _, mid_frame = w.frames[len(w.frames) // 2]
     sent = 0
