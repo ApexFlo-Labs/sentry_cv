@@ -59,7 +59,8 @@ if ACTION_DEVICE.upper().startswith("CPU"):
     raise RuntimeError("SCENE_ACTION_DEVICE=CPU: no model runs on the CPU (user rule); use GPU or NPU")
 ACTION_DIR = None                                      # set by the engine (models folder); passed to the camera processes
 ACTION_FRAMES = 16
-CLIP = ENABLED and os.getenv("SCENE_CLIPS", "0") == "1"  # user decision 2026-12-17: no clips sent (1 = clips as before)
+CLIP_ASKED = os.getenv("SCENE_CLIPS", "0") == "1"  # user decision 2026-12-17: no clips sent (1 = clips as before)
+CLIP = ENABLED and CLIP_ASKED
 # User decisions 2026-12-04: windows follow the camera's MOTION GATE - gate OFF (motion, inference runs) -> every window
 # is analysed and sent, as before; gate ON (no motion, no inference) -> only one window every QUIET_S, 5 min (the others
 # are neither analysed nor sent). 0 = every window. MOTION_GATE=0 (gate feature off) -> every window.
@@ -107,12 +108,17 @@ def v9_binding(bindings):
     return next((b for b in bindings if b.get("app") == "scene_windows"), None)
 
 
+def clips_on():
+    """Clip ring + clips: only with SCENE_CLIPS=1, for V8 scene windows and V9 scene_windows alike (2026-12-17)."""
+    return CLIP or (ENGINE_V9 and CLIP_ASKED)
+
+
 def engine_enabled():
     return ENGINE_V9 or ENABLED
 
 
 def ring_bytes():
-    return HDR + SLOTS * (64 + SLOT_BYTES) + (CLIP_MAX if ENGINE_V9 or CLIP else 0)
+    return HDR + SLOTS * (64 + SLOT_BYTES) + (CLIP_MAX if clips_on() else 0)
 
 
 def clip_offset():
@@ -122,7 +128,7 @@ def clip_offset():
 def clip_source(src):
     """Scene windows on: the camera's compressed stream is parsed once and split BEFORE the decoder: one copy to the
     decoder as before, one to the clip ring (cclip.c). Off: the source is unchanged."""
-    if not (ENGINE_V9 or CLIP) or not src.endswith(" ! decodebin3"):
+    if not clips_on() or not src.endswith(" ! decodebin3"):
         return src
     return (src[:-len(" ! decodebin3")] + " ! parsebin ! capsfilter caps=\"video/x-h264;video/x-h265\" ! tee name=ct "
             "! queue name=ctq max-size-buffers=64 max-size-bytes=0 max-size-time=0 ! decodebin3")
@@ -130,7 +136,7 @@ def clip_source(src):
 
 def _clip_tail():
     return (" ct. ! queue name=clipq leaky=downstream max-size-buffers=256 max-size-bytes=0 max-size-time=0 "
-            "! fakesink name=clipsink sync=false async=false enable-last-sample=false") if ENGINE_V9 or CLIP else ""
+            "! fakesink name=clipsink sync=false async=false enable-last-sample=false") if clips_on() else ""
 
 
 # ---------------- engine side (integrate9.py, patched by scene_patch.py) ----------------
@@ -1004,8 +1010,10 @@ class V9Windows(threading.Thread):
 
     def _close(self, end_pts):
         frames, self.frames = self.frames, []
-        first = frames[0]
-        window = V9Window(self.plan, str(uuid.uuid4()), self.start_pts, end_pts, first[0], first[1],
+        # 2026-12-17 one time rule (as _emit_window): times hang off the window's LAST frame (stream spacing back from
+        # it). Anchored on the first frame, a burst after a (re)connect put the window end seconds in the future.
+        last = frames[-1]
+        window = V9Window(self.plan, str(uuid.uuid4()), self.start_pts, end_pts, last[0], last[1],
                           self.source_start, len(frames), ())
         if self.pressure or not self.analysis_slot.acquire(blocking=False):
             self._completed(window)
@@ -1021,7 +1029,7 @@ class V9Windows(threading.Thread):
                 continue
             clip, results = None, None
             try:
-                if window.plan.scopes == ((None, None),):
+                if clips_on() and window.plan.scopes == ((None, None),):  # clips off (default): one picture instead
                     clip = self._clip(window)
                 results = self._analyse(window)
             except Exception as exc:  # a missing semantic result cannot be represented as analysed
@@ -1131,6 +1139,7 @@ def _emit_v9(worker, pipeline, utc):
 def _emit_v9_window(pipeline, window, clip, results, utc):
     plan = window.plan
     start, end = (window.utc_seconds(p) for p in (window.start_pts, window.end_pts))
+    end = min(end, max(time.time(), window.anchor_utc_ns / 1e9))  # never in the future, never before its last frame
     mid_pts = window.frames[len(window.frames) // 2][0] if window.frames else window.anchor_pts
     fid = f"{pipeline.frame_base}:scene:{mid_pts}"
     scopes = results if results is not None else [(zone, box, (), None, ()) for zone, box in plan.scopes]
