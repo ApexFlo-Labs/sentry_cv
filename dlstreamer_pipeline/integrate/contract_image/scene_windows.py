@@ -30,6 +30,8 @@ Design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
             vector or a clear action), or SCENE_CLIP_MAX_GAP_S (10 min) of activity without one. A window without a
             clip sends one picture (full frame: middle frame; zone: its crop). Quiet windows never carry a clip.
             SCENE_CLIP_RULE=every: a clip with every window (as before).
+  2026-12-17 (user decision): clips are OFF by default (SCENE_CLIPS=0): no clip ring in the engine, every window
+            sends its one picture (the no-clip path above). SCENE_CLIPS=1: clips by the rules above, as before.
   pressure: one window waits at most; if the models are still busy when the next window closes, that window is sent
             as skipped (never silently dropped).
   output:   one scene_sample per scope per window (contract sceneWindows).
@@ -57,7 +59,7 @@ if ACTION_DEVICE.upper().startswith("CPU"):
     raise RuntimeError("SCENE_ACTION_DEVICE=CPU: no model runs on the CPU (user rule); use GPU or NPU")
 ACTION_DIR = None                                      # set by the engine (models folder); passed to the camera processes
 ACTION_FRAMES = 16
-CLIP = ENABLED                                         # every window sends its clip (user decision 2026-12-01: no switch)
+CLIP = ENABLED and os.getenv("SCENE_CLIPS", "0") == "1"  # user decision 2026-12-17: no clips sent (1 = clips as before)
 # User decisions 2026-12-04: windows follow the camera's MOTION GATE - gate OFF (motion, inference runs) -> every window
 # is analysed and sent, as before; gate ON (no motion, no inference) -> only one window every QUIET_S, 5 min (the others
 # are neither analysed nor sent). 0 = every window. MOTION_GATE=0 (gate feature off) -> every window.
