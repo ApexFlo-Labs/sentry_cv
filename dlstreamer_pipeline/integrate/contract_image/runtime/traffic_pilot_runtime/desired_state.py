@@ -73,8 +73,9 @@ class DesiredStateValidator:
             raise ValueError(f"desired state {'.'.join(map(str, error.path))}: {error.message}")
         if len(data["cameras"]) > MAX_CAMERAS:
             raise ValueError(f"desired state supports at most {MAX_CAMERAS} cameras")
-        if sum(float(camera.get("fps", DEFAULT_CAMERA_FPS)) for camera in data["cameras"]) > 64:
-            raise ValueError("aggregate camera FPS exceeds the V9 limit of 64")
+        # No aggregate FPS cap (user decision 2026-12-17, as in V8 since 2026-11-16): every camera is processed at the
+        # fps desired state asks for (8 cameras x 8 fps = 64 frames/s, more cameras = more frames). The V9 contract text
+        # (configuredMaximumAggregateFPS) is left unchanged.
         if data["edge_id"] != data["deployment_id"]:
             raise ValueError("edge_id must equal deployment_id")
         camera_ids: set[str] = set()
