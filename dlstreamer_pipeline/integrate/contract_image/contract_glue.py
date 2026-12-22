@@ -244,23 +244,83 @@ class ConnReply:
 
 
 def renew_reply_channels(ctx, name, requests, responses, paths):
-    """C8 fix (2026-12-22): new model-server reply channels for a camera's restarted event process.
+    """C8 fix (2026-12-22): every event process of a camera gets its OWN model-server lines (request + reply).
 
-    A process killed while waiting for a reply (model_server.Remote -> get(timeout=60)) can keep the old channel's
-    cross-process read lock (multiprocessing.Queue) or leave half a reply in a pipe; reusing that channel left the
-    restarted camera "healthy" but with no events, for good. Each restart therefore gets new pipes (main and, with scene
-    windows, "#scene"), registered with the model server by "__add__" before the new process can send a request (the
-    same message a live-added camera uses). Returns the event process's paths dict with the new channels."""
+    Before, all cameras wrote requests into one shared queue and each camera reused one reply queue across restarts.
+    A process killed in the middle (waiting for a reply, or half-way through writing a 2.4 MB request) could keep a
+    queue lock or leave half a message: the restarted camera - or with the shared request queue EVERY camera - stayed
+    "healthy" with no events. Now each process gets new private pipes (main and, with scene windows, "#scene"),
+    registered with the model server by ("__add__", key, reply_writer, request_reader) on the shared queue, which only
+    this (engine) process writes. The server reads each private request line in its own thread (serve_lines), so a
+    broken line stops only that line. The previous process's pipe ends kept here are closed (it is gone).
+    Returns the event process's paths dict with the new lines."""
     paths = dict(paths)
     for key, entry in ((name, "model_server"), (name + "#scene", "scene_server")):
         if key not in responses:
             continue
-        reader_end, writer_end = ctx.Pipe(duplex=False)
-        responses[key] = ConnReply(reader_end)
-        requests.put(("__add__", key, ConnReply(writer_end)))
+        for old in paths.get(entry) or ():
+            if isinstance(old, ConnReply):  # a private line of the previous process (never the shared queue)
+                try:
+                    old.conn.close()
+                except OSError:
+                    pass
+        reply_reader, reply_writer = ctx.Pipe(duplex=False)
+        request_reader, request_writer = ctx.Pipe(duplex=False)
+        responses[key] = ConnReply(reply_reader)
+        requests.put(("__add__", key, ConnReply(reply_writer), request_reader))
         if entry in paths:
-            paths[entry] = (requests, responses[key])
+            paths[entry] = (ConnReply(request_writer), responses[key])
     return paths
+
+
+def serve_lines(requests, responses, handle, lock):
+    """Model-server side of renew_reply_channels (C8 fix 2026-12-22). requests: the shared control queue - None stops,
+    ("__add__", key, reply[, request_line]) sets the key's reply channel and starts a reader thread for its private
+    request line; anything else is a request (as before). handle(request) runs under lock (one submission at a time,
+    as the single loop did); if it fails the server process exits, as before, for the engine's watchdog to restart it.
+    A line that ends or breaks (process killed mid-write) ends only its own thread; the closed queue stops the server."""
+    import threading
+
+    def run(message):
+        try:
+            with lock:
+                handle(message)
+        except BaseException:  # as before (one loop): a failing request ends the model server, so the engine's
+            import traceback   # watchdog sees it exit and restarts it with fresh queues (MODEL_SERVER_EXIT)
+            traceback.print_exc()
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(1)
+
+    def line(key, conn):
+        while True:
+            try:
+                message = conn.recv()
+            except (EOFError, OSError):
+                break
+            except Exception as exc:  # noqa: BLE001 - half a message from a killed process
+                print(f"model server: request line of {key} dropped: {type(exc).__name__}", flush=True)
+                break
+            run(message)
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+    while True:
+        try:
+            message = requests.get()
+        except (EOFError, OSError):  # the engine (only writer of this queue) is gone: stop as on None
+            return
+        if message is None:
+            return
+        if message[0] == "__add__":
+            responses[message[1]] = message[2]
+            if len(message) > 3:
+                threading.Thread(target=line, args=(message[1], message[3]), daemon=True,
+                                 name=f"request-line-{message[1]}").start()
+            continue
+        run(message)
 
 
 def stop_requested():

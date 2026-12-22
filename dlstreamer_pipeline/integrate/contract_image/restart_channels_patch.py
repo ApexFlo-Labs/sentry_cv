@@ -1,10 +1,15 @@
-"""C8 fix (2026-12-22): a restarted camera event process gets fresh model-server reply channels.
+"""C8 fix (2026-12-22): every camera event process gets its own model-server lines (request and reply).
 
-Before: every restart of a camera's event process reused the camera's model-server reply queue. A process killed while
-waiting for a reply kept that queue's read lock, so the restarted process never got a reply again: the camera stayed
-"healthy", frames came in, but no events were made or delivered until the whole worker restarted.
-- integrate9.start_events: contract_glue.renew_reply_channels() before the new process starts.
-- model_server.Remote: request numbers carry the process id, so a late reply meant for the killed process is ignored.
+Before: all cameras wrote requests into ONE shared queue, and each camera reused one reply queue across restarts.
+1. a process killed while waiting for a reply kept the reply queue's read lock: the restarted camera never got a reply
+   again ("healthy", frames in, no events) until the whole worker restarted.
+2. a process killed half-way through writing a request left half a message in the shared queue: the model server
+   waited for the rest forever, and EVERY camera stopped making events (still "healthy").
+- integrate9: contract_glue.renew_reply_channels() for each camera's first event process and every restart (live-added
+  cameras too: they start through start_events).
+- model_server.serve: requests read per line by contract_glue.serve_lines (a broken line ends only its own reader);
+  same models, devices and request handling, one submission at a time; a failing request still ends the server.
+- model_server.Remote: request ids carry the process id, so a late reply meant for a killed process is ignored.
 Usage: python3 restart_channels_patch.py <integrate dir of the build context>
 """
 import sys
@@ -29,6 +34,50 @@ REMOTE = [
      "            if rid == want:\n"),
 ]
 
+# model server: requests come on each process's private line (contract_glue.serve_lines); the work per request is the
+# same as before (same models, devices, AsyncInferQueue of 4), one submission at a time under a lock.
+SERVE = [
+    ("            responses[cam].put((rid, np.array(request.get_output_tensor(0).data, copy=True)))\n",
+     "            try:  # restart_channels_patch.py: the camera's line may be gone (process killed); never break the server\n"
+     "                responses[cam].put((rid, np.array(request.get_output_tensor(0).data, copy=True)))\n"
+     "            except (OSError, ValueError, KeyError):\n"
+     "                pass\n"),
+    ("    while True:\n"
+     "        message = requests.get()\n"
+     "        if message is None:\n"
+     "            break\n"
+     "        if message[0] == \"__add__\":  # reply channel of a camera added while running\n"
+     "            responses[message[1]] = message[2]\n"
+     "            continue\n"
+     "        cam, rid, kind, tensor = message\n",
+     "    import threading\n"
+     "    import contract_glue\n"
+     "\n"
+     "    def handle(message):  # restart_channels_patch.py: one request, as one pass of the former loop\n"
+     "        nonlocal action_unavailable, last\n"
+     "        cam, rid, kind, tensor = message\n"),
+    ("            if action_unavailable:\n"
+     "                responses[cam].put((rid, None))\n"
+     "                continue\n",
+     "            if action_unavailable:\n"
+     "                responses[cam].put((rid, None))\n"
+     "                return\n"),
+    ("    for q in queues.values():\n"
+     "        q.wait_all()\n",
+     "    contract_glue.serve_lines(requests, responses, handle, threading.Lock())\n"
+     "    for q in queues.values():\n"
+     "        q.wait_all()\n"),
+]
+
+# the first event process of each camera also gets its own lines (not only restarted ones)
+FIRST_START = [
+    ("                                      dict(paths, model_server=(ms_requests, ms_responses[c[\"name\"]]), model_info=model_info,\n"
+     "                                           **scene_windows.worker_paths(c, ms_requests, ms_responses)), FACE_INTERVAL, c[\"shm\"].name))\n",
+     "                                      contract_glue.renew_reply_channels(ctx, c[\"name\"], ms_requests, ms_responses,  # restart_channels_patch.py\n"
+     "                                      dict(paths, model_server=(ms_requests, ms_responses[c[\"name\"]]), model_info=model_info,\n"
+     "                                           **scene_windows.worker_paths(c, ms_requests, ms_responses))), FACE_INTERVAL, c[\"shm\"].name))\n"),
+]
+
 START_EVENTS = [
     ("        sys.argv[:] = _DLS_ARGV\n"
      "        c[\"proc\"] = ctx.Process(target=contract_glue.child, name=f\"events-{c['name']}\", daemon=True, args=c[\"proc_args\"])\n",
@@ -42,5 +91,5 @@ START_EVENTS = [
 
 if __name__ == "__main__":
     root = Path(sys.argv[1])
-    patch(root / "model_server.py", REMOTE)
-    patch(root / "integrate9.py", START_EVENTS)
+    patch(root / "model_server.py", REMOTE + SERVE)
+    patch(root / "integrate9.py", FIRST_START + START_EVENTS)

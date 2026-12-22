@@ -61,7 +61,7 @@ python3 "$B/lazy_pixels_patch.py" "$R/integrate"  # a frame no longer held by th
 python3 "$B/review_fixes_patch.py" "$R/integrate" # whole-pipeline review fixes 2026-12-09 (F2-F26, B2-B9)
 python3 "$B/v9_wire_patch.py" "$R/integrate"      # V9 wire fields and native face profile, applied after the V8 patches
 python3 "$B/v9_delivery_patch.py" "$R/integrate"  # V9 queue pressure, status writes and enrollment delivery deadline
-python3 "$B/restart_channels_patch.py" "$R/integrate"  # restarted camera event process: fresh model-server reply channels (C8 fix 2026-12-22)
+python3 "$B/restart_channels_patch.py" "$R/integrate"  # each camera event process: own model-server request and reply lines (C8 fix 2026-12-22)
 # Code the image never runs (review 2026-12-09: nothing imports it; the only dynamic loader, contract_glue.child, starts
 # model_server / handoff_host / event_worker_shm). Left out of the image; the build stops if anything still imports it.
 UNUSED="runtime_supervisor sysmon v8code/pipeline/multi_camera_gst v8code/pipeline/dls_secondary v8code/pipeline/tracking
