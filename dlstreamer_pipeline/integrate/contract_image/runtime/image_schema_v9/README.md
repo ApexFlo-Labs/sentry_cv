@@ -34,14 +34,11 @@ Stored routine video is subject to this rolling retention budget. Image budgets 
 remain separate. There is no aggregate FPS cap: every camera is processed at the fps Desired State asks for.
 
 The optional analysis window length defaults to 4 seconds. Omit
-`start_interval_seconds` to check consecutive candidate windows. Candidates
-are sent after camera motion and picture change, once when the scope settles,
-or as a quiet check-in after five minutes on a connected stream.
-Selected windows carry JPEG evidence, semantic vectors and optional action
-scores. Clips are off by default (the CV image setting `SCENE_CLIPS=1` turns
-them on). When clips are enabled, activity start, a clear new action or scene
-change, or ten minutes of activity without a clip can attach one full-frame MP4.
-Quiet and settled windows carry JPEG evidence. Scores rank search results.
+`start_interval_seconds` for consecutive candidate windows. Which windows are
+sent, and whether a window carries a clip, is decided inside the CV and is not
+part of this contract. A sent window carries semantic vectors, optional action
+scores, and either one full-frame MP4 covering the window or one JPEG from
+inside it. Scores rank search results.
 Search returns one result per camera window at its strongest matching timestamp.
 Keep existing cards/details and media area, adding a thumbnail, duration/play
 badge, and player. Show **Video Unavailable** for missing or unplayable media and

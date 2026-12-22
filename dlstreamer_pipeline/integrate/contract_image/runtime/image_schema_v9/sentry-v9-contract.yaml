@@ -256,24 +256,20 @@ sceneWindows:
     semantic_samples_per_window: 4
     action_enabled: true
   interval: optional_candidate_spacing_at_least_window_seconds_omission_checks_back_to_back_no_periodic_event_schedule
-  scope: whole_frame_or_configured_zones_motion_checked_per_scope
-  eventSelection:
-    active: camera_motion_gate_and_picture_change_in_scope
-    settled: once_after_picture_change_stops
-    quiet: one_still_observation_per_scope_after_300_seconds_with_no_sample_while_stream_connected
-    unchanged: no_observation_between_quiet_check_ins
+  scope: whole_frame_or_configured_zones
+  windowSelection: cv_internal_which_candidate_windows_are_sent_is_decided_by_the_cv_not_part_of_this_contract
   identity: deployment_id_camera_id_stream_session_id_window_id_configuration_revision
   window: stream_time_duration_at_most_4_seconds_UTC_started_at_ended_at_report_actual_window
   sourceOfTruth: all_vectors_action_frames_and_preview_come_from_the_same_window
   semantic: one_or_more_evenly_spread_frame_vectors_each_with_exact_captured_at
   action: all_174_softmax_scores_in_label_order_ranking_only_no_business_rule_thresholds
   actionLabels: pinned_model_revision_preprocessing_and_label_hash_new_profile_for_any_change
-  actionSampling: 16_evenly_selected_frames_repeat_available_frames_if_fewer_than_16_record_actual_source_times
-  clip: when_enabled_send_full_frame_MP4_on_activity_start_clear_action_or_scene_change_or_600_seconds_of_activity_without_a_clip
+  actionFrames: action_frames_started_at_ended_at_are_the_actual_source_times_used_inside_the_window
+  clip: optional_full_frame_MP4_when_the_cv_sends_one_whether_and_when_is_cv_internal
   clipDuration: covers_entire_analysis_window_physical_clip_may_start_earlier_for_keyframes
   clipOncePerWindow: one_owner_self_references_clip_observation_id_other_changed_scopes_may_reference_owner
   embeddingEvidence: vectors_reference_owner_clip_or_fallback_frame_in_same_package
-  clipFallback: one_JPEG_inside_window_if_clip_not_enabled_not_due_or_creation_fails_preserve_analysis_and_action_metadata
+  clipFallback: one_JPEG_inside_window_when_no_clip_is_sent_preserve_analysis_and_action_metadata
   mediaState:
   - available
   - jpeg_fallback
@@ -325,9 +321,8 @@ runtimeEndpoints:
     route: GET /readyz
     readyWhen:
     - desired_state_is_valid
-    - shared_models_are_loaded
-    - inference_scheduler_is_running
-    - per_camera_supervisors_and_recovery_loops_are_running
+    - analysis_is_ready_to_process_camera_frames
+    - unavailable_cameras_are_being_retried
     mustNotRequire: every_configured_camera_is_healthy
     responseIncludes:
     - ready
@@ -359,7 +354,7 @@ managementCompatibility:
   dashboard: show_per_camera_state_reason_and_last_reliable_at
   deploymentStatus: remain_ready_when_runtime_is_operational_even_if_one_or_more_cameras_are_unavailable
 resources:
-  recommendedMaxCameraStreams: 4
+  recommendedMaxCameraStreams: 9  # 9 cameras x 8 fps verified on intel-core-ultra-285h 2026-12-22
   hardCapCameraStreams: 50
   cpu:
     request: '6'

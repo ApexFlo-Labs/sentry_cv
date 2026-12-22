@@ -7,9 +7,9 @@
    full-frame or zone binding. Preserve `scene_search` samples. Resolve defaults
    before validating and recording each revision: optional duration 4 s, four
    semantic samples per window, action enabled, camera FPS 8. Candidate start spacing is
-   optional and does not control event delivery. Reject overlap. Send on scope
-   motion change, once after settling, and at the quiet check-in.
-3. Accept window metadata, MP4 clips, timestamped semantic samples, and all 174
+   optional and does not control event delivery. Reject overlap. Which windows
+   the CV sends is decided inside the CV.
+3. Accept window metadata, an MP4 clip or JPEG per window, timestamped semantic samples, and all 174
    action scores with exact profile/model/preprocessing/label compatibility.
    Validate package ownership, timestamps, byte limits and media types.
 4. Deliver through the real agent: preserve atomic persistence, sequence order,
@@ -32,7 +32,7 @@
    retention, browser playback, and measured bandwidth/storage at target camera
    load. No aggregate FPS cap: every camera runs at its requested fps.
 
-The supplied image defaults to 4-second windows, four semantic samples per window
-(`SCENE_SIGLIP_N=4`), action enabled, and CV environment configuration. It has no separate `scene_windows`
+The supplied image defaults to 4-second windows, four semantic samples per window,
+action enabled, and CV environment configuration. It has no separate `scene_windows`
 binding and still advertises 8.0/7.0/1.0. It is the implementation starting point,
 not a qualified V9 artifact. Model/profile identities stay pinned.
