@@ -25,7 +25,7 @@ revision, then sends the effective configuration to CV:
 | --- | --- |
 | Analysis window duration | 4 seconds; maximum 4 |
 | Candidate window spacing | Optional. Omit for consecutive windows; if supplied, must be at least the duration |
-| Semantic samples per window | 1 |
+| Semantic samples per window | 4 (evenly spread over the window) |
 | Action analysis | enabled when the window binding is selected |
 | Camera FPS | 8 |
 | Routine video retention | 4,000,000,000 bytes per site or 2 days, whichever first |
@@ -38,7 +38,8 @@ The optional analysis window length defaults to 4 seconds. Omit
 are sent after camera motion and picture change, once when the scope settles,
 or as a quiet check-in after five minutes on a connected stream.
 Selected windows carry JPEG evidence, semantic vectors and optional action
-scores. When clips are enabled, activity start, a clear new action or scene
+scores. Clips are off by default (the CV image setting `SCENE_CLIPS=1` turns
+them on). When clips are enabled, activity start, a clear new action or scene
 change, or ten minutes of activity without a clip can attach one full-frame MP4.
 Quiet and settled windows carry JPEG evidence. Scores rank search results.
 Search returns one result per camera window at its strongest matching timestamp.
