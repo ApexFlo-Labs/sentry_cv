@@ -7,6 +7,10 @@ from patchlib import patch
 root = Path(sys.argv[1])
 events = root / "v8code/pipeline/v8_events.py"
 patch(events, [
+    ('        if zone_id is None:\n            crop, bounds = packet.frame, None\n',
+     '        if zone_id is None:\n'
+     '            materialize = getattr(self, "_scene_source_frame", None)\n'
+     '            crop, bounds = (materialize(packet.frame) if materialize else packet.frame), None\n'),
     ('"schema_version": "7.0"', '"schema_version": "9.0"', 3),
     ('import uuid\n', 'import uuid\n\nfrom face_profile import FACE_PROFILES, LEGACY_PROFILE, MODEL_ID, MODEL_VERSION, PREPROCESSING, PROFILE, WEIGHT_REVISION\n'),
     ('        models = {\n', '        models = {\n            PROFILE: (MODEL_ID, MODEL_VERSION, PREPROCESSING, 512),\n'),

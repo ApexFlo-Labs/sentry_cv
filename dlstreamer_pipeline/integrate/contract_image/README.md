@@ -45,7 +45,18 @@ in the image but not used: the V8 supervisor runs instead (it also handles per-c
 | 15 | Ubuntu's GStreamer 1.24 Python bindings removed (they shadowed DL Streamer's 1.28 ones) | Dockerfile | — |
 
 Not changed: her models, her policy (body/gait 0.7 frames/s, scene every 7th identity frame,
-plates 1 read OCR >= 0.40), her V8 code copy, her handoff scheduler (only its dispatch loop re-reads its connections).
+plates 1 read OCR >= 0.40), and her V8 code copy.
+
+## V9 delivery and enrollment recovery
+
+Scene windows count toward the replaceable queue budget and can be evicted under pressure. Each window is a
+separate observation and has no coalescing key. Scheduler status writes are best effort.
+
+The V9 scheduler allows 230 seconds for final enrollment handoff, including queue time and retry delays.
+The enrollment process allows 240 seconds for the local reply. The supervisor also bounds finishing by
+`expires_at` plus `ENROLL_SUPERVISOR_GRACE_SECONDS` (240 seconds by default). A timeout leaves the agent
+receipt uncertain if a request already went out. Reconcile against the agent using the deterministic final
+package ID for that session. The enrollment process does not submit a second final package on timeout.
 
 ## Build
 

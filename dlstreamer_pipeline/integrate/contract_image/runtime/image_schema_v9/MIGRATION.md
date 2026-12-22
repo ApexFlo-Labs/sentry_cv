@@ -4,17 +4,19 @@
    capabilities, tokens, acknowledgements, local agent protocol/routes, ingest
    routes, delivery modes, database constraints, and deployment validation.
 2. Add `scene_windows` to the deployment use-case catalog as an independent
-   full-frame binding. Preserve `scene_search` samples. Resolve defaults before
-   validating and recording each revision: duration 2 s, start interval 2 s,
-   semantic samples 1, action enabled, camera FPS 8. Reject overlap; permit
-   explicitly configured gaps. CV cannot override these settings.
+   full-frame or zone binding. Preserve `scene_search` samples. Resolve defaults
+   before validating and recording each revision: optional duration 4 s, one
+   semantic sample, action enabled, camera FPS 8. Candidate start spacing is
+   optional and does not control event delivery. Reject overlap. Send on scope
+   motion change, once after settling, and at the quiet check-in.
 3. Accept window metadata, MP4 clips, timestamped semantic samples, and all 174
    action scores with exact profile/model/preprocessing/label compatibility.
    Validate package ownership, timestamps, byte limits and media types.
 4. Deliver through the real agent: preserve atomic persistence, sequence order,
    retries, hashes, fencing, and idempotency. Expire edge outbox records from
    durable acceptance time; keep control-plane retention on event time.
-5. Store one full-frame clip per camera window. Set routine video retention to
+5. Store at most one full-frame clip per camera window when a clip is supplied.
+   Set routine video retention to
    4 GB/site or 2 days, whichever first; separate image and incident budgets.
    Protect clips held by incidents on any related observation. Retain search
    metadata and mark expired media explicitly.
@@ -28,7 +30,7 @@
    supplied V8 image as V9 or rewrite historical records in place.
 8. Gate enablement on real-agent integration, retry/idempotency, shared-clip
    retention, browser playback, and measured bandwidth/storage at target camera
-   load. Keep the existing aggregate FPS cap pending hardware qualification.
+   load. No aggregate FPS cap: every camera runs at its requested fps.
 
 The supplied image defaults to 4-second windows, one semantic sample, action
 enabled, and CV environment configuration. It has no separate `scene_windows`

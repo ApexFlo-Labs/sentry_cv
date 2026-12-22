@@ -23,7 +23,7 @@ own definition and validation. Metadata may display the highest-score label,
 breaking ties by the lowest label index.
 
 The model consumes 16 evenly selected frames. Repeat available frames when a
-2-second window has fewer than 16 samples. `frames_started_at` and
+window has fewer than 16 samples. `frames_started_at` and
 `frames_ended_at` are actual first and last source-frame timestamps within the
 window and its clip. Qualify this sampling policy on target hardware.
 

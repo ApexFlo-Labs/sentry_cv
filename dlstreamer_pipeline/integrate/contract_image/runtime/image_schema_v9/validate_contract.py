@@ -59,10 +59,8 @@ def main():
     assert desired['contract'] == 'sentry-v9'
     binding = next(b for b in desired['cameras'][0]['bindings'] if b['app'] == 'scene_windows')
     defaults = contract['sceneWindows']['defaults']
-    assert binding['scene_windows'] == defaults == {
-        'window_seconds': 2, 'start_interval_seconds': 2,
-        'semantic_samples_per_window': 1, 'action_enabled': True,
-    }
+    assert defaults == {'window_seconds': 4, 'semantic_samples_per_window': 4, 'action_enabled': True}
+    assert binding['scene_windows'] == {**defaults, 'semantic_samples_per_window': 1}  # example sets 1 explicitly
     minimal = copy.deepcopy(desired)
     del minimal['cameras'][0]['fps']
     for b in minimal['cameras'][0]['bindings']:
@@ -135,7 +133,7 @@ def main():
     rejects(lambda x: validate_window(x, disabled), window['analysed'])
 
     # Mutations cover semantic failures across schema and relational boundaries.
-    for field, value in (('window_seconds', 3), ('start_interval_seconds', 1),
+    for field, value in (('window_seconds', 5), ('start_interval_seconds', 1),
                          ('semantic_samples_per_window', 0), ('action_enabled', 'yes')):
         bad = copy.deepcopy(desired)
         bad['cameras'][0]['bindings'][-1]['scene_windows'][field] = value
@@ -180,7 +178,7 @@ def main():
     assert contract['retention']['edgeOutbox']['ageMeasuredFrom'] == 'durable_outbox_created_at'
     videos = contract['retention']['controlPlane']['videos']
     assert videos['maximumBytes'] == 4000000000 and videos['maximumAgeDays'] == 2
-    assert contract['retention']['physicalBox']['configuredMaximumAggregateFPS'] == 64
+    assert 'configuredMaximumAggregateFPS' not in contract['retention']['physicalBox']  # no aggregate fps cap
     validate_enrollment_examples(contract, events, desired)
     print(f'PASS: {len(SCHEMAS)} V9 schemas, {len(events)} legacy-shape V9 observations, complete handoff/digest, defaults, scene windows/fallbacks and rejection checks')
 

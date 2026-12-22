@@ -182,8 +182,6 @@
             "siglip2-base-v1"
           ],
           "scene_windows": {
-            "window_seconds": 2,
-            "start_interval_seconds": 2,
             "semantic_samples_per_window": 1,
             "action_enabled": true
           }

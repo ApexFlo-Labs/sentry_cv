@@ -46,9 +46,6 @@ def resolve_desired_state(value):
                     if 'default' in spec:
                         config.setdefault(key, copy.deepcopy(spec['default']))
     check('desired-state.schema.json', state)
-    aggregate = sum(c['fps'] for c in state['cameras'])
-    if aggregate > 64:
-        raise ValueError('aggregate camera FPS exceeds the retained 64 FPS cap')
     cameras = set()
     for camera in state['cameras']:
         if camera['camera_id'] in cameras:
@@ -69,7 +66,7 @@ def resolve_desired_state(value):
                     raise ValueError('warehouse regions must reference unique zones in this binding')
                 if regions and binding['scope'] != 'geometry':
                     raise ValueError('warehouse monitoring requires zone-scoped embeddings')
-                if config['start_interval_seconds'] < config['window_seconds']:
+                if config.get('start_interval_seconds', config['window_seconds']) < config['window_seconds']:
                     raise ValueError('overlapping windows are forbidden')
     return state
 
@@ -94,7 +91,7 @@ def validate_window(bundle, binding):
     start, end = utc(window['started_at']), utc(window['ended_at'])
     config = {k: v['default'] for k, v in SCHEMAS['desired-state.schema.json']['$defs']['sceneWindows']['properties'].items() if 'default' in v}
     config.update(binding.get('scene_windows', {}))
-    if not 0 < (end - start).total_seconds() <= config['window_seconds'] <= 2:
+    if not 0 < (end - start).total_seconds() <= config['window_seconds'] <= 4:
         raise ValueError('invalid analysis window duration')
     if utc(observation['observed_at']) != end:
         raise ValueError('window observed_at must equal ended_at')

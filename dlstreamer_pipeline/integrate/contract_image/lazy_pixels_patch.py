@@ -84,6 +84,13 @@ patch(root / "event_worker_shm.py", [
                 _gone_note("crop")
                 return None, None
 
+        def _scene_source_frame(frame):
+            try:
+                return _materialize(frame)
+            except _PixelsGone:
+                _gone_note("crop")
+                return None
+
         def _safe_evidence(self, event, frame_id, image, kind, bounds, frame_shape, now, *, content_key=None):
             if not isinstance(image, _GoneFrame):
                 try:
@@ -110,6 +117,7 @@ patch(root / "event_worker_shm.py", [
             return _persist_prev(self, event, evidence, embeddings)
 
         _ve.V8EventPipeline._crop = staticmethod(_safe_crop)
+        v8._scene_source_frame = _scene_source_frame
         _ve.V8EventPipeline._evidence = _safe_evidence
         _ve.V8EventPipeline._persist = _safe_persist
 '''),

@@ -142,9 +142,14 @@ class V8EventPipeline:
             self._pending_gait = None
         self.store.close()
 
-    def reconfigure(self, camera_config: dict[str, Any]) -> None:
+    def reconfigure(self, camera_config: dict[str, Any], *, authoritative: bool = False) -> None:
         updated = (camera_config.get("analytics") or {}).get("v8_events", {}).get("v8") or {}
-        if int(updated.get("config_revision", 0)) <= int(self.config["config_revision"]):
+        if not authoritative and int(updated.get("config_revision", 0)) <= int(self.config["config_revision"]):
+            return
+        # The engine's ordered config channel also carries a rollback to the last
+        # applied revision. A revision-only update leaves camera rules and tracks intact.
+        if dict(updated, config_revision=self.config["config_revision"]) == self.config:
+            self.config = updated
             return
         now = time.time()
         for candidate in self.face_candidates.values():
@@ -326,6 +331,7 @@ class V8EventPipeline:
             )
             if accepted:
                 self.telemetry.event_handoff_admitted(event, elapsed)
+        return accepted
 
     def _measure(self, stage: str, device: str | None = None):
         if self.telemetry is None:

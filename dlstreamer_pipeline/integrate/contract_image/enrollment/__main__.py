@@ -11,6 +11,7 @@ import argparse
 import ctypes
 import ctypes.util
 import datetime
+import importlib.util
 import os
 import sys
 import time
@@ -22,7 +23,7 @@ import numpy as np
 
 from enrollment.loop import EXIT, idle_seconds, make_submit, run_session, write_status  # noqa: F401 (re-exported)
 
-PIPELINE = ("{source} ! vapostproc ! video/x-raw,format=BGRx ! videorate ! "
+PIPELINE = ("{source} ! vapostproc name=srcpp ! video/x-raw,format=BGRx ! videorate ! "
             "video/x-raw,framerate={fps}/1 ! appsink name=sink max-buffers=2 drop=true")
 PULL_TIMEOUT = 0.5
 RECONNECT_SECONDS = 2.0
@@ -80,6 +81,23 @@ def _sample_to_bgr(sample):
     return bgr, buf.pts
 
 
+def _live_gst_paths():
+    here = Path(__file__).resolve().parents[1]
+    root = os.environ.get("DLS_INTEGRATE_ROOT")
+    if root:
+        integrate = Path(root) / "integrate"
+        return integrate / "contract_glue.py", integrate / "gatesc" / "cgates.so"
+    return here / "contract_glue.py", here.parent / "gatesc" / "cgates.so"
+
+
+def _load_source_setup(path):
+    # The image puts this module beside the live engine, outside the supervisor's PYTHONPATH.
+    spec = importlib.util.spec_from_file_location("contract_glue", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.camera_source_setup
+
+
 def gst_frames(uri, fps):
     """(bgr, pts) at `fps`, or None when no frame arrived within PULL_TIMEOUT. On EOS / error the stream is reopened
     after RECONNECT_SECONDS (the loop ends the session when frames stay away longer than the idle timeout)."""
@@ -87,12 +105,20 @@ def gst_frames(uri, fps):
     gi.require_version("Gst", "1.0")
     gi.require_version("GstVideo", "1.0")
     from gi.repository import Gst
-    Gst.init(None)
+    Gst.init([])
     address = urlsplit(uri)
     is_tcp = address.scheme == "tcp"
     source = ("tcpclientsrc name=src timeout=30 ! tsdemux ! decodebin3"
               if is_tcp else "uridecodebin name=src")
-    n = 0
+    glue_path, gates_path = _live_gst_paths()
+    source_setup = None if is_tcp else _load_source_setup(glue_path)
+    gates = ctypes.CDLL(str(gates_path))
+    attach_stamp = gates.cstamp_attach
+    attach_stamp.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    attach_stamp.restype = None
+    # cstamp_attach makes missing-PTS buffers writable and counts repairs in header[101].
+    # Keep the counter storage alive through all pipeline teardowns.
+    stamp_counters = (ctypes.c_int64 * 102)()
     while True:
         pipe = Gst.parse_launch(PIPELINE.format(source=source, fps=int(fps)))
         src = pipe.get_by_name("src")
@@ -100,10 +126,13 @@ def gst_frames(uri, fps):
             src.set_property("host", address.hostname)
             src.set_property("port", address.port)
         else:
+            src.connect("source-setup", source_setup)
             src.set_property("uri", uri)
         sink, bus = pipe.get_by_name("sink"), pipe.get_bus()
-        pipe.set_state(Gst.State.PLAYING)
+        stamp_pad = pipe.get_by_name("srcpp").get_static_pad("src")
+        attach_stamp(hash(stamp_pad), stamp_counters)
         try:
+            pipe.set_state(Gst.State.PLAYING)
             while True:
                 sample = sink.emit("try-pull-sample", int(PULL_TIMEOUT * Gst.SECOND))
                 if sample is None:
@@ -114,9 +143,7 @@ def gst_frames(uri, fps):
                         break
                     yield None
                     continue
-                bgr, pts = _sample_to_bgr(sample)
-                n += 1
-                yield bgr, (pts if pts != Gst.CLOCK_TIME_NONE else n)
+                yield _sample_to_bgr(sample)
         finally:
             pipe.set_state(Gst.State.NULL)
         until = time.monotonic() + RECONNECT_SECONDS

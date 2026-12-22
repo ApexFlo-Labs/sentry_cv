@@ -583,20 +583,20 @@
         "window_seconds": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "maximum": 2,
-          "default": 2
+          "maximum": 4,
+          "default": 4
         },
         "start_interval_seconds": {
           "type": "number",
           "exclusiveMinimum": 0,
           "maximum": 60,
-          "default": 2
+          "description": "Optional spacing between analysis candidates. Omit for back-to-back candidates. Candidate spacing does not schedule event delivery."
         },
         "semantic_samples_per_window": {
           "type": "integer",
           "minimum": 1,
           "maximum": 32,
-          "default": 1
+          "default": 4
         },
         "action_enabled": {
           "type": "boolean",

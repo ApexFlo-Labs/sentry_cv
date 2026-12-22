@@ -92,22 +92,30 @@ def _apply_per_camera(self, desired, plan):
         good = active.read_bytes() if active.exists() else None
         if good is not None:
             _write_whole(active, new)
-        with self.state.lock:  # readiness lists the cameras the engine runs now (a removed one is gone at once);
-            old_plan = self.state.plan  # the revision itself is reported only after every camera confirmed it
-            self.state.plan = plan.to_dict()
-        mgr = getattr(sup, "_enrollment", None)
         answer = _confirmation((generated, active), hashlib.sha256(new).hexdigest(), CONFIRM_SECONDS,
-                               not_before=written_at if mgr is not None and mgr.enabled else 0.0)
+                               not_before=written_at)
         if answer is None or not answer.get("ok"):
-            with self.state.lock:
-                self.state.plan = old_plan
             why = (f"no confirmation from the engine in {CONFIRM_SECONDS:g} s" if answer is None else
                    f"cameras failed: {answer.get('failed')}, no answer: {answer.get('no_answer')}")
             sup._failed_hash = desired.content_hash
-            if good is not None:  # every camera back on the last valid revision
+            if good is not None:
+                restored_at = time.time()
                 _write_whole(generated, good)
                 _write_whole(active, good)
-            log.error("revision not applied by every camera; previous revision restored",
+                restored = _confirmation((generated, active), hashlib.sha256(good).hexdigest(),
+                                         CONFIRM_SECONDS, not_before=restored_at)
+                if restored is None or not restored.get("ok"):
+                    last = getattr(sup, "_last_good", None)
+                    if last is not None:
+                        log.warning("rollback not confirmed; restarting from the last valid revision",
+                                    extra={"event": "worker_restoring_last_valid", "revision": last[0].revision})
+                        try:
+                            _stop_worker(sup)
+                            _restore_worker(sup, last)
+                        except Exception:
+                            log.exception("last valid revision did not restart",
+                                          extra={"event": "worker_restore_failed"})
+            log.error("revision not applied by every camera",
                       extra={"event": "desired_state_apply_failed", "revision": desired.revision, "reason": why})
             raise RuntimeError(f"revision {desired.revision} not applied: {why}; the previous revision stays")
         _original_hot_reload(self, desired, plan)

@@ -29,7 +29,7 @@ from pathlib import Path
 
 IMAGE, BASE_STATE, FIXTURE, OUT = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
 REPO = Path.home() / "Documents/sentry_cv"
-SCHEMAS = Path(__file__).resolve().parents[1] / "runtime/image_schema"  # the image's own contract (2026-12-09; was sentry_cv/newdetails)
+SCHEMAS = Path(__file__).resolve().parents[1] / "runtime/image_schema_v9"  # the image's own V9 contract (2026-12-17; was runtime/image_schema = V8)
 PORT, SRC = int(os.getenv("TEST_API_PORT", "18495")), (19851, 19852, 19853, 19854, 19855)  # TEST_API_PORT: run next to camera_types_test.py
 NAME = "dlsint-revision-per-camera"
 OBSERVE = 75
@@ -92,7 +92,7 @@ def packages():
 
 def invalid_count():
     try:
-        return (OUT / "agent.log").read_text(errors="replace").count("invalid_package")
+        return sum('"invalid":' in line for line in (OUT / "attempts.jsonl").read_text().splitlines())
     except OSError:
         return 0
 
@@ -112,11 +112,19 @@ def sampler():
 
 def wait_ready(revision, cameras, timeout=900):
     t0 = time.time()
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 - 2))
+    next_log_check = t0 + 10
+    terminal_rejection = f"revision {revision} already failed; keeping the last valid revision"
     while time.time() - t0 < timeout:
         h, r = get("/healthz"), get("/readyz")
         states = {c["camera_id"]: c["state"] for c in r.get("per_camera_state") or []}
         if h.get("revision") == revision and r.get("ready") and len(states) == cameras and all(s == "healthy" for s in states.values()):
             return time.time() - t0
+        if time.time() >= next_log_check:
+            if terminal_rejection in logs(since):
+                log(f"revision {revision} was terminally rejected; readiness check fails")
+                return None
+            next_log_check = time.time() + 10
         time.sleep(2)
     return None
 
@@ -168,7 +176,9 @@ def step(label, state, expect):
     if not expect.get("worker_restart"):
         checks.append((f"event processes restarted only {sorted(expect['event_restart'])}", restarted == expect["event_restart"]))
         checks.append((f"sources rebuilt only {sorted(expect['source_rebuilt'])}", removed == expect["source_rebuilt"]))
-        allowed = expect["source_rebuilt"] | expect.get("added", set())
+        # A retiring camera can report worker_starting while the old plan is
+        # still active. Its absence after the switch is checked separately.
+        allowed = expect["source_rebuilt"] | expect.get("added", set()) | expect.get("removed", set())
         checks.append(("no other camera unavailable", unavailable <= allowed))
     if not expect.get("rejected"):
         checks.append(("packages after the switch carry the new revision", revs_after == [revision]
@@ -227,9 +237,10 @@ def main():
         procs.append(subprocess.Popen(["python3", str(REPO / "scripts/isolated_validation/reconnecting_replay.py"),
                                        "--fixture", FIXTURE, "--port", str(port)],
                                       stdout=open(OUT / f"source-{port}.log", "wb"), stderr=subprocess.STDOUT))
-    procs.append(subprocess.Popen(["python3", str(REPO / "scripts/isolated_validation/v8_capture_agent.py"),
+    procs.append(subprocess.Popen(["python3", str(Path(__file__).with_name("fault_agent.py")),
                                    "--socket", str(OUT / "delivery/agent.sock"), "--schemas", str(SCHEMAS),
-                                   "--log", str(OUT / "packages.jsonl"), "--status", str(OUT / "agent-status.json")],
+                                   "--log", str(OUT / "packages.jsonl"), "--status", str(OUT / "agent-status.json"),
+                                   "--mode-file", str(OUT / "agent-mode"), "--attempts", str(OUT / "attempts.jsonl")],
                                   stdout=open(OUT / "agent.log", "wb"), stderr=subprocess.STDOUT))
 
     def state(revision, cameras):

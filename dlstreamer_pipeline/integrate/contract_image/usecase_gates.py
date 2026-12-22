@@ -15,6 +15,8 @@ USECASE_GATES=0 turns the switches off (everything runs, as before). Tests run a
 import ctypes
 import os
 
+from face_profile import FACE_PROFILES
+
 ENABLED = os.getenv("USECASE_GATES", "1") != "0"
 STEPS = ("fire", "plates", "faces", "scene")
 NEVER = 4294967295  # gvadetect inference-interval: uint max = skip every frame
@@ -22,8 +24,11 @@ NEVER = 4294967295  # gvadetect inference-interval: uint max = skip every frame
 
 def needs(bindings):
     apps = {b.get("app") for b in bindings or []}
-    face = any(b.get("app") == "person_identity" and "adaface-ir101-v18.1" in (b.get("embedding_profile_ids") or [])
-               for b in bindings or [])
+    face = any(
+        b.get("app") == "person_identity"
+        and any(profile in FACE_PROFILES for profile in (b.get("embedding_profile_ids") or []))
+        for b in bindings or []
+    )
     return {"fire": "fire_smoke" in apps,
             "plates": "anpr" in apps,
             "faces": face,

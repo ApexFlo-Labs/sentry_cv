@@ -44,11 +44,7 @@ patch(root / "event_worker_shm.py", [
 # vector and track centre; before, they were kept for the life of the camera process. Her schedule sets v8.gait only on
 # identity frames (0.7/s), so cleanup uses the persistent gait object (_gait_store) on every frame.
 patch(root / "v8code" / "pipeline" / "v8_events.py", [
-    ("        if int(updated.get(\"config_revision\", 0)) <= int(self.config[\"config_revision\"]):\n"
-     "            return\n"
-     "        now = time.time()\n",
-     "        if int(updated.get(\"config_revision\", 0)) <= int(self.config[\"config_revision\"]):\n"
-     "            return\n"
+    ("        now = time.time()\n        for candidate in self.face_candidates.values():\n",
      "        gait_was_enabled = any(\n"
      "            b[\"app\"] == \"person_identity\" and \"gaitbase-v18.1\" in b.get(\"embedding_profile_ids\", [])\n"
      "            for b in self.bindings)\n"
@@ -57,7 +53,7 @@ patch(root / "v8code" / "pipeline" / "v8_events.py", [
      "            for b in updated[\"bindings\"])\n"
      "        if gait_was_enabled and not gait_stays_enabled:\n"
      "            self._retire_gait_state()\n"
-     "        now = time.time()\n"),
+     "        now = time.time()\n        for candidate in self.face_candidates.values():\n"),
     ("            self.tracks.clear()\n"
      "            self.presences.clear()\n"
      "            self.counts.clear()\n",
@@ -244,62 +240,38 @@ patch(root / "event_worker_shm.py", [
      "            did = True\n"
      "        newest = int(H[0])\n"
      "        if newest > last_main:\n"),
-    ("    scene_phase = zlib.crc32(name.encode(\"utf-8\")) % 7  # as the secondary code's scene phase per camera\n",
-     "    scene_phase = zlib.crc32(name.encode(\"utf-8\")) % 7  # as the secondary code's scene phase per camera\n"
+    ("    import zlib\n"
+     "    scene_phase = zlib.crc32(name.encode(\"utf-8\")) % 7  # as the secondary code's scene phase per camera\n",
      "    quiet_count = [None]  # T2 parity D: quiet frames already handled (None: take the current count at start)\n"
      "    id_sec = [None]  # T2 parity F: last wall-clock second that had an identity frame\n"
      "\n"
      "    def identity_due(t):\n"
      "        sec = int(t)\n"
-     "        return sec != id_sec[0] and sec % 10 < 7\n"
-     "\n"
-     "    SCENE_PERIOD = 10.0  # her scene rate: every 7th identity frame = one sample per 10 s\n"
-     "    scene_grid = {\"due\": None, \"slot\": None, \"checked\": -1e9}\n"
-     "\n"
-     "    def scene_slot():\n"
-     "        now_m = time.monotonic()\n"
-     "        if scene_grid[\"slot\"] is None or now_m - scene_grid[\"checked\"] > 30:\n"
-     "            scene_grid[\"checked\"] = now_m\n"
-     "            try:\n"
-     "                ids = sorted(str(c[\"camera_id\"]) for c in json.load(open(os.environ[\"CAMERAS_FILE\"]))[\"cameras\"])\n"
-     "                slot = ids.index(name) / len(ids)\n"
-     "            except (OSError, ValueError, KeyError):\n"
-     "                slot = (zlib.crc32(name.encode(\"utf-8\")) % 1000) / 1000.0\n"
-     "            if slot != scene_grid[\"slot\"]:\n"
-     "                scene_grid[\"slot\"], scene_grid[\"due\"] = slot, None\n"
-     "                print(f\"{time.strftime('%T')} {name}: scene slot {slot:.3f} of every {SCENE_PERIOD:g} s\", flush=True)\n"
-     "        return scene_grid[\"slot\"]\n"
-     "\n"
-     "    def scene_due(now):\n"
-     "        slot = scene_slot()\n"
-     "        if scene_grid[\"due\"] is None:  # as T2 fix2d: next grid time (m + slot) * period\n"
-     "            due = (int(now / SCENE_PERIOD - slot) + 1 + slot) * SCENE_PERIOD\n"
-     "            while due - SCENE_PERIOD >= now:\n"
-     "                due -= SCENE_PERIOD\n"
-     "            scene_grid[\"due\"] = due\n"
-     "        return now >= scene_grid[\"due\"]\n"
-     "\n"
-     "    def scene_taken(now):  # as T2 fix2e: advance only after a sample\n"
-     "        while scene_grid[\"due\"] is not None and scene_grid[\"due\"] <= now:\n"
-     "            scene_grid[\"due\"] += SCENE_PERIOD\n"),
+     "        return sec != id_sec[0] and sec % 10 < 7\n"),
+    ("                    if lazy:  # TEST: pixels upfront only where they are always used; otherwise fetched when her code crops/encodes\n",
+     "                    if ours_policy:\n"
+     "                        v8.scene = id_models[2]  # legacy scene search follows per-binding timing and event triggers\n"
+     "                    gait_frame = (ours_policy and id_models[1] is not None and n % 3 == 0\n"
+     "                                  and any(d.model_name == \"vehicle\" and d.class_name == \"pedestrian\" for d in detections))\n"
+     "                    if lazy:  # TEST: pixels upfront only where they are always used; otherwise fetched when her code crops/encodes\n"),
     ("                                  or (frame_count % fps == 0 and (frame_count // fps) % 10 < 7))  # identity frame (0.7/s)\n",
-     "                                  or identity_due(observed) or scene_due(observed))  # identity frame (0.7/s, by the clock) or scene slot: T2 parity F\n"),
+     "                                  or identity_due(observed) or gait_frame or v8._periodic_scene_due(observed))\n"),
     ("                            second = frame_count // fps\n"
      "                            identity_frame = (frame_count % fps == 0) and (second % 10 < 7)\n",
      "                            identity_frame = identity_due(observed)  # T2 parity F: 1/s by the clock, 7 of every 10 s\n"
      "                            if identity_frame:\n"
      "                                id_sec[0] = int(observed)\n"),
-    ("                                v8.scene = id_models[2] if (k + scene_phase) % 7 == 0 else None\n",
-     "                                v8.scene = None  # T2 parity F: set below, on this camera's own slot\n"),
+    ("                                v8.body, v8.gait, v8.scene = None, None, None\n",
+     "                                v8.body, v8.gait = None, None\n"
+     "                                if not ours_policy:\n"
+     "                                    v8.scene = None\n"),
+    ("                                v8.gait = id_models[1]\n"
+     "                                v8.scene = id_models[2] if (k + scene_phase) % 7 == 0 else None\n", ""),
     ("                            add(\"identity_frames\", int(identity_frame))\n",
      "                            add(\"identity_frames\", int(identity_frame))\n"
-     "                            if ours_policy:  # T2 parity F: scene on its own slot, checked on every frame\n"
-     "                                v8.scene = id_models[2] if scene_due(observed) else None\n"),
-    ("                        v8.process(packet, faces)\n",
-     "                        scene_before = dict(v8.last_scene)\n"
-     "                        v8.process(packet, faces)\n"
-     "                        if v8.scene is not None and v8.last_scene != scene_before:\n"
-     "                            scene_taken(observed)\n"),
+     "                            if ours_policy:\n"
+     "                                v8.gait = id_models[1] if gait_frame else None\n"),
+
 ])
 
 # G: clear error for a video format the engine cannot decode (T2 parity item 5, user decision 2026-11-24). T2 probes the

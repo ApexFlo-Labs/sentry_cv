@@ -1,9 +1,13 @@
 """Stream-time scene windows using the shared frame ring and clip remuxer.
 
 V9 selects windows through an explicit scene_windows binding and runs them independently of scene_search.
-The environment-controlled V8 worker below is retained for the V8 runtime.
+The optional duration defaults to 4 seconds. Candidate windows run back to back unless configured otherwise.
+Only motion-change, settled, or due quiet windows are sent. JPEG evidence is the default.
+SCENE_CLIPS=1 allows a full-frame clip on activity start, scene/action change or the active clip timeout.
 
-Design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
+The environment-controlled worker below retains the V8 trigger and clip rules.
+
+V8 design (agreed with the user, see ~/Documents/scene-branch-2026-12-01):
   engine:   camera tee (before the motion gate, like the fire branch) -> videorate <= SCENE_FPS -> vapostproc (GPU) ->
             BGRx, height 224, camera aspect -> C probe (cscene.c) -> this camera's small-frame ring (shared memory).
             No frame is held on the GPU; no 1080p copy.
@@ -91,6 +95,7 @@ HEIGHT = int(os.getenv("SCENE_HEIGHT") or 224)        # window frame height; 448
 MAX_W = HEIGHT * 528 // 224                            # up to 21:9
 SLOTS = int(os.getenv("SCENE_SLOTS") or 16)            # ring slack for the reader thread (~3 s at 5 fps)
 V9_HEIGHT, V9_FPS = 224, 5
+CLIP_TAIL_ROUNDING_NS = 1  # integer PTS + frame duration can land one tick before the candidate boundary
 SLOT_BYTES = max(MAX_W * HEIGHT, 528 * V9_HEIGHT) * 4
 HDR = 1024
 
@@ -331,7 +336,7 @@ def worker_paths(cam, requests, responses):
     if not engine_enabled():
         return {}
     return {"scene_shm": cam["scene_shm"].name, "scene_server": (requests, responses[cam["name"] + "#scene"]),
-            "scene_action_dir": ACTION_DIR}
+            "scene_action_dir": ACTION_DIR, "scene_clips": clips_on()}
 
 
 def action_input(crops):
@@ -463,11 +468,13 @@ def crop(frame, box):
     return frame[y1:max(y2, y1 + 2), x1:max(x2, x1 + 2)]
 
 
-def change_fraction(frames, box=None):
+def change_fraction(frames, box=None, fps=None):
     """Picture-change check (user decision 2026-12-07; no model, CPU arithmetic on the window's own small frames): the
     largest share of the scope's pixels whose brightness changed by more than CHANGE_PIXEL between two frames about
     CHANGE_GAP_S apart. 0.0 = nothing moved in this scope during the window."""
     import cv2
+    if len(frames) < 2:
+        return 0.0
     gray = []
     for _, _, f in frames:
         g = cv2.cvtColor(np.ascontiguousarray(crop(f, box)), cv2.COLOR_BGR2GRAY)
@@ -475,7 +482,9 @@ def change_fraction(frames, box=None):
         if w > CHANGE_WIDTH:  # same detail for every scope size; also evens out sensor noise
             g = cv2.resize(g, (CHANGE_WIDTH, max(2, round(h * CHANGE_WIDTH / w))), interpolation=cv2.INTER_AREA)
         gray.append(cv2.GaussianBlur(g, (3, 3), 0))
-    gap = max(1, round(CHANGE_GAP_S * FPS))
+    gap = max(1, round(CHANGE_GAP_S * (FPS if fps is None else fps)))
+    if fps is not None:
+        gap = min(gap, len(gray) - 1)
     best = 0.0
     for i in range(len(gray) - gap):
         best = max(best, float(np.count_nonzero(cv2.absdiff(gray[i], gray[i + gap]) > CHANGE_PIXEL)) / gray[i].size)
@@ -905,12 +914,13 @@ def v9_plan(pipeline):
     if binding is None:
         return None
     config = binding["scene_windows"]
+    duration = config["window_seconds"]
     boxes = ((None, None),) if binding["scope"] == "full_frame" else tuple(
         (zone, zone_box(pipeline.zones[zone]["poly"])) for zone in binding["geometry_ids"]
     )
     return V9Plan(binding["use_case_id"], int(pipeline.config["config_revision"]), pipeline.session_id,
-                  max(1, int(config["window_seconds"] * 1e9)),
-                  max(1, int(config["start_interval_seconds"] * 1e9)),
+                  max(1, int(duration * 1e9)),
+                  max(1, int(config.get("start_interval_seconds", duration) * 1e9)),
                   config["semantic_samples_per_window"], config["action_enabled"], boxes)
 
 
@@ -925,6 +935,12 @@ class V9Window:
     source_start: int
     frame_count: int
     frames: tuple
+    reasons: dict | None = None
+    starts: bool = False
+
+    def selected_scopes(self):
+        return tuple((zone, box) for zone, box in self.plan.scopes
+                     if self.reasons is None or zone in self.reasons)
 
     def utc_seconds(self, pts):
         return (self.anchor_utc_ns + pts - self.anchor_pts) / 1e9
@@ -937,7 +953,7 @@ def sample_indices(frame_count, sample_count):
 
 
 class V9Windows(threading.Thread):
-    """A ring reader and one analysis job at a time for an explicit V9 binding."""
+    """Check motion per scope and analyse one selected V9 window at a time."""
 
     def __init__(self, name, paths):
         super().__init__(name=f"scene-v9-{name}", daemon=True)
@@ -945,6 +961,7 @@ class V9Windows(threading.Thread):
 
         self.ring = Ring(paths["scene_shm"])
         self.name_ = name
+        self.clip_enabled = paths.get("scene_clips", False)  # engine capability passed to the spawned worker
         requests, responses = paths["scene_server"]
         _, self.siglip, _ = make_extractors(name + "#scene", requests, responses, paths["model_info"])
         self.siglip.compiled.rid = 1 << 32
@@ -955,6 +972,16 @@ class V9Windows(threading.Thread):
         self.frames = []
         self.start_pts = None
         self.last_pts = None
+        self.active_real = float("-inf")
+        self.quiet_total = None
+        self.quiet_rise_real = 0.0
+        self.motion_gate = os.getenv("MOTION_GATE", "1") != "0"
+        self.picture_check = os.getenv("SCENE_CHANGE", "1") != "0"
+        self.send_settle = self.picture_check and os.getenv("SCENE_SETTLE", "1") != "0"
+        self.last_sent = {}
+        self.moving = {}
+        self.last_active_pts = None
+        self.clip_state = None
         self.source_start = int(self.ring.h[H_SOURCE_START])
         self.pressure = False
         self.available = True
@@ -970,6 +997,14 @@ class V9Windows(threading.Thread):
     def stop(self):
         self.stopped.set()
 
+    gate_seen = Windows.gate_seen
+
+    def _reset_activity(self):
+        self.last_sent.clear()
+        self.moving.clear()
+        self.last_active_pts = None
+        self.clip_state = None
+
     def run(self):
         self.models.start()
         while not self.stopped.wait(0.05):
@@ -981,6 +1016,7 @@ class V9Windows(threading.Thread):
                 self.ring.last = max(self.ring.last, watermark, source_start)
                 self.frames.clear()
                 self.start_pts = self.last_pts = None
+                self._reset_activity()
             if plan is None:
                 continue
             frames = self.ring.read_new()
@@ -995,6 +1031,7 @@ class V9Windows(threading.Thread):
         if self.last_pts is not None and pts < self.last_pts:
             self.frames.clear()
             self.start_pts = None
+            self._reset_activity()
         self.last_pts = pts
         if self.start_pts is None:
             self.start_pts = pts
@@ -1010,12 +1047,37 @@ class V9Windows(threading.Thread):
 
     def _close(self, end_pts):
         frames, self.frames = self.frames, []
+        # Use the actual first frame's arrival for both camera-gate overlap and quiet timing.
+        first_real = frames[0][1] / 1e9
+        gate_open = not self.motion_gate or self.active_real >= first_real - 1
+        reasons = {}
+        for zone, box in self.plan.scopes:
+            changed = gate_open and (not self.picture_check or change_fraction(frames, box, V9_FPS) >= CHANGE_AREA)
+            if changed:
+                reasons[zone] = "change"
+            elif self.send_settle and self.moving.get(zone):
+                reasons[zone] = "settle"
+            elif QUIET_S > 0 and first_real - self.last_sent.get(zone, float("-inf")) >= QUIET_S:
+                reasons[zone] = "quiet"
+            self.moving[zone] = changed
+        if not reasons:
+            return
+        for zone in reasons:
+            self.last_sent[zone] = first_real
+        active = "change" in reasons.values()
+        starts = active and (self.last_active_pts is None or
+                             self.start_pts - self.last_active_pts > CLIP_START_GAP * self.plan.interval_ns)
+        if active:
+            self.last_active_pts = self.start_pts
         # 2026-12-17 one time rule (as _emit_window): times hang off the window's LAST frame (stream spacing back from
         # it). Anchored on the first frame, a burst after a (re)connect put the window end seconds in the future.
         last = frames[-1]
         window = V9Window(self.plan, str(uuid.uuid4()), self.start_pts, end_pts, last[0], last[1],
-                          self.source_start, len(frames), ())
+                          self.source_start, len(frames), (), reasons, starts)
         if self.pressure or not self.analysis_slot.acquire(blocking=False):
+            for zone, reason in reasons.items():
+                if reason == "settle":
+                    self.moving[zone] = True  # retry the final state after the analysis slot clears
             self._completed(window)
         else:
             window.frames = tuple(frames)
@@ -1029,9 +1091,9 @@ class V9Windows(threading.Thread):
                 continue
             clip, results = None, None
             try:
-                if clips_on() and window.plan.scopes == ((None, None),):  # clips off (default): one picture instead
-                    clip = self._clip(window)
                 results = self._analyse(window)
+                if self.clip_enabled and self._clip_due(window, results):
+                    clip = self._clip(window)
             except Exception as exc:  # a missing semantic result cannot be represented as analysed
                 print(f"{self.name_}: V9 scene analysis failed: {exc}", flush=True)
             self._completed(window, clip, results)
@@ -1044,6 +1106,45 @@ class V9Windows(threading.Thread):
                 self.analysis_slot.release()
             # The camera process is already backlogged. Keep memory bounded while it catches up.
 
+    @staticmethod
+    def _clip_features(window, results):
+        features = {}
+        for zone, _, samples, action, _ in results:
+            if window.reasons is None or window.reasons.get(zone) != "change" or not samples:
+                continue
+            mean = np.mean(np.stack([vec for _, vec in samples]), axis=0)
+            norm = np.linalg.norm(mean)
+            top = int(np.argmax(action)) if action is not None else None
+            features[zone] = (mean / norm if norm else None, top, float(action[top]) if top is not None else 0.0)
+        return features
+
+    def _clip_due(self, window, results):
+        current = self._clip_features(window, results)
+        if not current:  # quiet and settled windows always carry a JPEG
+            return False
+        state = self.clip_state
+        if window.starts or state is None or state[:2] != (window.plan, window.source_start):
+            return True
+        _, _, last_pts, references = state
+        if window.start_pts - last_pts >= CLIP_MAX_GAP_S * 1e9:
+            return True
+        for zone, (vector, top, score) in current.items():
+            if zone not in references:
+                return True
+            before, last_top, _ = references[zone]
+            if vector is not None and before is not None and float(np.dot(vector, before)) < CLIP_SIM:
+                return True
+            if top is not None and score >= CLIP_ACTION and top != last_top:
+                return True
+        return False
+
+    def _commit_clip(self, window, results):
+        references = self._clip_features(window, results)
+        state = self.clip_state
+        if state is not None and state[:2] == (window.plan, window.source_start):
+            references = {**state[3], **references}
+        self.clip_state = window.plan, window.source_start, window.start_pts, references
+
     def _clip(self, window):
         if window.source_start != int(self.ring.h[H_SOURCE_START]):
             return None
@@ -1055,13 +1156,14 @@ class V9Windows(threading.Thread):
         if clip is None or window.source_start != int(self.ring.h[H_SOURCE_START]):
             return None
         body, start, end, width, height = clip
-        if body and start <= window.start_pts and end >= window.end_pts and width > 0 and height > 0:
+        if (body and start <= window.start_pts and end >= window.anchor_pts
+                and end + CLIP_TAIL_ROUNDING_NS >= window.end_pts and width > 0 and height > 0):
             return clip
         return None
 
     def _analyse(self, window):
         results = []
-        for zone, box in window.plan.scopes:
+        for zone, box in window.selected_scopes():
             frames = [(pts, captured, crop(frame, box)) for pts, captured, frame in window.frames]
             vectors = {}
             samples = []
@@ -1098,6 +1200,7 @@ def emit(worker, v8, utc, quiet_total=None):
     if worker is None:
         return
     if isinstance(worker, V9Windows):
+        worker.gate_seen(quiet_total)
         _emit_v9(worker, v8, utc)
         return
     worker.gate_seen(quiet_total)
@@ -1128,7 +1231,8 @@ def _emit_v9(worker, pipeline, utc):
         try:
             if worker.pressure:
                 results = None
-            _emit_v9_window(pipeline, window, clip, results, utc)
+            if _emit_v9_window(pipeline, window, clip, results, utc):
+                worker._commit_clip(window, results)
         except Exception as exc:
             print(f"{worker.name_}: V9 scene window handoff failed: {exc}", flush=True)
         finally:
@@ -1139,10 +1243,25 @@ def _emit_v9(worker, pipeline, utc):
 def _emit_v9_window(pipeline, window, clip, results, utc):
     plan = window.plan
     start, end = (window.utc_seconds(p) for p in (window.start_pts, window.end_pts))
-    end = min(end, max(time.time(), window.anchor_utc_ns / 1e9))  # never in the future, never before its last frame
+    now = time.time()
+    end = min(end, max(now, window.anchor_utc_ns / 1e9))  # never before the last frame
+    if clip is not None:
+        _, first_pts, last_pts, _, _ = clip
+        clip_start, clip_end = (window.utc_seconds(p) for p in (first_pts, last_pts))
+        reported_end = end
+        if window.anchor_pts <= last_pts and 0 < window.end_pts - last_pts <= CLIP_TAIL_ROUNDING_NS:
+            reported_end = min(end, clip_end)
+        # Keep actual media bounds and exact playback offsets. A reconnect burst can project the
+        # clip tail into the future on this timeline, so use the in-window JPEG in that case.
+        if clip_start <= start < reported_end <= clip_end <= now:
+            end = reported_end
+        else:
+            clip = None
     mid_pts = window.frames[len(window.frames) // 2][0] if window.frames else window.anchor_pts
     fid = f"{pipeline.frame_base}:scene:{mid_pts}"
-    scopes = results if results is not None else [(zone, box, (), None, ()) for zone, box in plan.scopes]
+    scopes = results if results is not None else [(zone, box, (), None, ()) for zone, box in window.selected_scopes()]
+    clip_owner = None
+    clip_attempted = False
     for zone, box, samples, action, action_pts in scopes:
         status = "analysed" if samples else "skipped_pressure"
         info = {"window_id": window.window_id, "started_at": utc(start), "ended_at": utc(end),
@@ -1152,19 +1271,22 @@ def _emit_v9_window(pipeline, window, clip, results, utc):
                                 zone_id=zone, window=info, evidence_ids=[], embedding_ids=[])
         event.update(schema_version="9.0", config_revision=plan.revision, stream_session_id=plan.session_id)
         if not samples:
-            pipeline._persist(event)
+            _persist_v9_skip(pipeline, event)
             continue
-        if clip is not None and zone is None:
-            body, clip_start, clip_end, width, height = clip
+        changed = window.reasons is None or window.reasons.get(zone) == "change"
+        carries_clip = clip is not None and changed and not clip_attempted
+        if carries_clip:
+            clip_attempted = True
+            body, _, _, width, height = clip
+            clip_started_at = utc(clip_start)
             metadata = {
                 "schema_version": event["schema_version"],
                 "evidence_id": str(uuid.uuid4()), "observation_id": event["observation_id"],
-                "evidence_type": "clip", "captured_at": utc(window.utc_seconds(clip_start)),
+                "evidence_type": "clip", "captured_at": clip_started_at,
                 "source_frame_id": fid, "source_bbox_normalized": None, "content_type": "video/mp4",
                 "width": width, "height": height, "size_bytes": len(body),
                 "sha256": "sha256:" + hashlib.sha256(body).hexdigest(),
-                "clip_started_at": utc(window.utc_seconds(clip_start)),
-                "clip_ended_at": utc(window.utc_seconds(clip_end)),
+                "clip_started_at": clip_started_at, "clip_ended_at": utc(clip_end),
             }
             info["clip_observation_id"] = event["observation_id"]
         else:
@@ -1182,6 +1304,8 @@ def _emit_v9_window(pipeline, window, clip, results, utc):
                 frame.shape, window.utc_seconds(mid_pts),
             )
             metadata["schema_version"] = event["schema_version"]
+            if changed and clip_owner is not None:
+                info["clip_observation_id"] = clip_owner
         embeddings = []
         for pts, vector in samples:
             embedding = pipeline._embedding(event, metadata, fid, vector, "siglip2-base-v1", "semantic",
@@ -1197,11 +1321,18 @@ def _emit_v9_window(pipeline, window, clip, results, utc):
         event["evidence_ids"] = [metadata["evidence_id"]]
         event["embedding_ids"] = [embedding["embedding_id"] for embedding in embeddings]
         if pipeline._persist(event, [(metadata, body)], embeddings) is False:
-            info.update(status="skipped_pressure")
-            info.pop("clip_observation_id", None)
-            event.pop("action", None)
-            event.update(evidence_ids=[], embedding_ids=[])
-            pipeline._persist(event)
+            skipped = dict(event, window=dict(info, status="skipped_pressure"), evidence_ids=[], embedding_ids=[])
+            skipped["window"].pop("clip_observation_id", None)
+            skipped.pop("action", None)
+            _persist_v9_skip(pipeline, skipped)
+        elif carries_clip:
+            clip_owner = event["observation_id"]
+    return clip_owner is not None
+
+
+def _persist_v9_skip(pipeline, event):
+    if pipeline._persist(event) is False:
+        print(f"{event['camera_id']}: V9 scene skip rejected for window {event['window']['window_id']}", flush=True)
 
 
 def configure_worker(worker, name, paths, pipeline):

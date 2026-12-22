@@ -131,7 +131,7 @@ patch(root / "event_worker_shm.py", [
      "                    scene_windows.stream_status(scene_worker, v8, message[1])\n"),
     # Main loop owns the delivery connection.
     ("        newest = int(H[0])\n        if newest > last_main:\n",
-     "        scene_windows.emit(scene_worker, v8, _scene_utc)\n"
+     "        scene_windows.emit(scene_worker, v8, _scene_utc, int(H[100]))\n"
      "        newest = int(H[0])\n        if newest > last_main:\n"),
     ("    del H\n",
      "    if scene_worker is not None:\n"

@@ -107,6 +107,7 @@ class EnrollmentManager:
         self._sessions = {}  # camera_id -> Session (waiting for release or running)
         self._desired = None  # the last applied desired state (unfiltered)
         self._ended = {}
+        self._ended_save_due = None
         self._return_due, self._next_return = False, 0.0
         self._next_check = 0.0
         self._return_unconfirmed = False
@@ -125,6 +126,19 @@ class EnrollmentManager:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.write_whole(self.state_dir / name, json.dumps(data, indent=1).encode())
 
+    def _flush_ended(self, now):
+        # The caller serializes this with changes to _ended.
+        if self._ended_save_due is None or now < self._ended_save_due:
+            return
+        try:
+            self._save("ended.json", self._ended)
+        except OSError:
+            self._ended_save_due = now + self.retry_seconds
+            log.exception("could not save ended enrollment sessions; retrying",
+                          extra={"event": "enrollment_ended_save_failed"})
+        else:
+            self._ended_save_due = None
+
     def start(self):
         self.state_dir.mkdir(parents=True, exist_ok=True)
         started, self._ended = self._load("started.json"), self._load("ended.json")
@@ -138,7 +152,8 @@ class EnrollmentManager:
                                "camera_id": started[sid].get("camera_id"), "state": "failed",
                                "reason": "edge_restart"})
         if lost:
-            self._save("ended.json", self._ended)
+            self._ended_save_due = 0.0
+            self._flush_ended(time.monotonic())
         self._thread = threading.Thread(target=self._run, daemon=True, name="enrollment-manager")
         self._thread.start()
 
@@ -331,10 +346,12 @@ class EnrollmentManager:
             if len(self._ended) > MAX_ENDED:
                 for sid in sorted(self._ended, key=lambda k: self._ended[k].get("ended_epoch") or 0)[:-MAX_ENDED]:
                     del self._ended[sid]
-            self._save("ended.json", self._ended)
+            if self._ended_save_due is None:
+                self._ended_save_due = 0.0
             if self._sessions.get(s.camera_id) is s:
                 del self._sessions[s.camera_id]
             self._return_due, self._next_return = True, 0.0
+            self._flush_ended(time.monotonic())
         log.info("enrollment session ended; the camera goes back to the live engine",
                  extra={"event": "enrollment_session_ended", "camera_id": s.camera_id, "session_id": s.session_id,
                         "state": state, "reason": reason, "exit_code": code})
@@ -394,8 +411,7 @@ class EnrollmentManager:
             code = s.proc.poll()
             if code is not None:
                 self._finish(s, code)
-            elif (s.term_at is None and now >= s.expires + self.kill_after
-                  and self._status(s).get("state") != "finishing"):
+            elif s.term_at is None and now >= s.expires + self.kill_after:
                 log.error("enrollment process still running past expires_at; stopping it",
                           extra={"event": "enrollment_supervisor_timeout", "camera_id": s.camera_id,
                                  "session_id": s.session_id})
@@ -405,6 +421,8 @@ class EnrollmentManager:
                 s.proc.terminate()
             elif s.term_at is not None and now >= s.term_at + self.kill_wait:
                 s.proc.kill()
+        with self._lock:
+            self._flush_ended(time.monotonic())
         if not self._return_due and now >= self._next_check:  # safety net: out of the engine, no session
             self._next_check = now + self.retry_seconds
             if self._missing():

@@ -60,6 +60,7 @@ python3 "$B/live_models_patch.py" "$R/integrate"  # use-case model changes appli
 python3 "$B/lazy_pixels_patch.py" "$R/integrate"  # a frame no longer held by the engine costs its pictures, not its events
 python3 "$B/review_fixes_patch.py" "$R/integrate" # whole-pipeline review fixes 2026-12-09 (F2-F26, B2-B9)
 python3 "$B/v9_wire_patch.py" "$R/integrate"      # V9 wire fields and native face profile, applied after the V8 patches
+python3 "$B/v9_delivery_patch.py" "$R/integrate"  # V9 queue pressure, status writes and enrollment delivery deadline
 # Code the image never runs (review 2026-12-09: nothing imports it; the only dynamic loader, contract_glue.child, starts
 # model_server / handoff_host / event_worker_shm). Left out of the image; the build stops if anything still imports it.
 UNUSED="runtime_supervisor sysmon v8code/pipeline/multi_camera_gst v8code/pipeline/dls_secondary v8code/pipeline/tracking
@@ -128,8 +129,9 @@ if [ "$GPU_DEBS" != none ]; then
   rm -f "$C/gpu-debs.list"
   echo "GPU stack: $(ls "$C/gpu-debs" | wc -l) pinned .debs from $GPU_DEBS"
 fi
-( cd "$C" && find dls -type f ! -name "*.so" -print0 | sort -z | xargs -0 sha256sum ) > "$C/dls/SOURCE_SHA256SUMS"
 echo "$SRC_COMMIT" > "$C/dls/SOURCE_COMMIT"
+( cd "$C/dls" && find . -type f ! -name "*.so" ! -name "*.pyc" ! -name SOURCE_SHA256SUMS -print0 \
+  | sort -z | xargs -0 sha256sum ) > "$C/dls/SOURCE_SHA256SUMS"
 podman build --network=none --build-arg BASE="$BASE" --build-arg SRC_COMMIT="$SRC_COMMIT" -t "$IMAGE" "$C"
 podman image inspect "$IMAGE" --format '{{.Id}}' | tee "$W/IMAGE_ID"
 echo "BUILD DONE $IMAGE"

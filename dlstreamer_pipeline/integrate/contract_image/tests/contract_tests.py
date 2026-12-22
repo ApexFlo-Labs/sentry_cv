@@ -24,7 +24,7 @@ from pathlib import Path
 
 IMAGE, BASE_STATE, FIXTURE, OUT = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
 REPO = Path.home() / "Documents/sentry_cv"
-SCHEMAS = Path(__file__).resolve().parents[1] / "runtime/image_schema"  # the image's own contract (2026-12-09; was sentry_cv/newdetails)
+SCHEMAS = Path(__file__).resolve().parents[1] / "runtime/image_schema_v9"  # the image's own V9 contract (2026-12-17; was runtime/image_schema = V8)
 PORT, GOOD, DEAD = 18491, 19811, 19812
 NAME = "dlsint-contract-tests"
 results = []
@@ -120,9 +120,10 @@ def main():
     procs.append(subprocess.Popen(["python3", str(REPO / "scripts/isolated_validation/reconnecting_replay.py"),
                                    "--fixture", FIXTURE, "--port", str(GOOD)],
                                   stdout=open(OUT / "source-good.log", "wb"), stderr=subprocess.STDOUT))
-    procs.append(subprocess.Popen(["python3", str(REPO / "scripts/isolated_validation/v8_capture_agent.py"),
+    procs.append(subprocess.Popen(["python3", str(Path(__file__).with_name("fault_agent.py")),
                                    "--socket", str(OUT / "delivery/agent.sock"), "--schemas", str(SCHEMAS),
-                                   "--log", str(OUT / "packages.jsonl"), "--status", str(OUT / "agent-status.json")],
+                                   "--log", str(OUT / "packages.jsonl"), "--status", str(OUT / "agent-status.json"),
+                                   "--mode-file", str(OUT / "agent-mode"), "--attempts", str(OUT / "attempts.jsonl")],
                                   stdout=open(OUT / "agent.log", "wb"), stderr=subprocess.STDOUT))
     time.sleep(3)
     podman("rm", "-f", NAME)

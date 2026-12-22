@@ -15,35 +15,39 @@ and `remote_v9`. Model/profile IDs retain their actual model revisions.
 
 `scene_windows` is a separate, explicitly selected deployment/camera binding.
 It does not replace or implicitly enable `scene_search`. Both can coexist.
-Windows analyse and upload the full frame; zone context comes from related
-observations, never from zone-owned window clips.
+Windows analyse the configured full frame or zones. When a zone window carries
+or references a clip, that clip contains the original full camera view.
 
 The control plane resolves and records these defaults once per deployment
 revision, then sends the effective configuration to CV:
 
 | Setting | Default |
 | --- | --- |
-| Analysis window duration | 2 seconds; maximum 2 |
-| Window start interval | 2 seconds; must be at least duration |
+| Analysis window duration | 4 seconds; maximum 4 |
+| Candidate window spacing | Optional. Omit for consecutive windows; if supplied, must be at least the duration |
 | Semantic samples per window | 1 |
 | Action analysis | enabled when the window binding is selected |
 | Camera FPS | 8 |
 | Routine video retention | 4,000,000,000 bytes per site or 2 days, whichever first |
 
-All-hours capture is subject to this rolling retention budget. There is no
-promise that two full days fit in 4 GB. Image budgets and incident-held media
-remain separate. Existing aggregate admission remains 64 FPS until hardware
-qualification supports changing it.
+Stored routine video is subject to this rolling retention budget. Image budgets and incident-held media
+remain separate. There is no aggregate FPS cap: every camera is processed at the fps Desired State asks for.
 
-Each analysed window supplies a clip, semantic vectors, and optional action
-scores. Scores rank search results; they do not trigger business rules.
+The optional analysis window length defaults to 4 seconds. Omit
+`start_interval_seconds` to check consecutive candidate windows. Candidates
+are sent after camera motion and picture change, once when the scope settles,
+or as a quiet check-in after five minutes on a connected stream.
+Selected windows carry JPEG evidence, semantic vectors and optional action
+scores. When clips are enabled, activity start, a clear new action or scene
+change, or ten minutes of activity without a clip can attach one full-frame MP4.
+Quiet and settled windows carry JPEG evidence. Scores rank search results.
 Search returns one result per camera window at its strongest matching timestamp.
 Keep existing cards/details and media area, adding a thumbnail, duration/play
 badge, and player. Show **Video Unavailable** for missing or unplayable media and
 the highest-scoring action when scores exist. Skipped analysis has no action
 result and never means no activity.
 
-The 2-second cap applies to the analysis window. A physical clip can be longer
+The 4-second cap applies to the analysis window. A physical clip can be longer
 because it begins at a preceding keyframe; it must cover the complete window.
 Keep the 20 MiB evidence limit and explicit failure/fallback states. Browser
 playback defaults to H.264 in MP4; unsupported source codecs require a playback

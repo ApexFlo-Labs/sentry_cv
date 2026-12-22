@@ -18,8 +18,8 @@ capabilities:
   face_enrollment: '1.0'
 changes:
 - all_contract_wire_multi_box_and_handoff_versions_9.0
-- deployment_controlled_full_frame_scene_windows_separate_from_scene_search
-- 2_second_default_duration_and_start_interval
+- deployment_controlled_scene_windows_separate_from_scene_search
+- optional_scene_duration_defaults_to_4_seconds_and_motion_selects_observations
 - 4_GB_or_2_day_routine_video_retention
 - durable_acceptance_time_edge_outbox_expiration
 - face_enrollment_1.0_source_schema_extension

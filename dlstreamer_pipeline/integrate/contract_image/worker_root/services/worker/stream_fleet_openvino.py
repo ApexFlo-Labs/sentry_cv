@@ -7,6 +7,7 @@ setup_dls_env.sh + her switches (run_best20.sh / run_full9.sh / run_integrate.sh
 """
 import json
 import os
+import re
 import resource
 import sys
 
@@ -46,7 +47,18 @@ DLS = {
 }
 
 
+def validate_model_devices(env):
+    """Reject overrides that could select a CPU inference device."""
+    for name in ("SCENE_DEVICE", "SCENE_ACTION_DEVICE", "BODY_DEVICE", "GAIT_DEVICE",
+                 "HEAD_POSE_DEVICE", "FIRE_DEVICE"):
+        value = env.get(name)
+        if value is not None and not re.fullmatch(r"(GPU|NPU)(?:\.[0-9]+)?", value, re.IGNORECASE):
+            raise ValueError(f"{name} must select a GPU or NPU device")
+
+
 def main():
+    env = {k: os.environ[k] for k in PASS if os.environ.get(k) is not None}
+    validate_model_devices(env)
     cache = os.path.join(os.path.dirname(GENERATED.rstrip("/")) or "/tmp/sentinel", "ov_cache")  # target of ROOT/ov_cache
     os.makedirs(cache, exist_ok=True)
     os.makedirs(GENERATED, exist_ok=True)
@@ -61,7 +73,6 @@ def main():
         json.dump(ingest, f)
     os.replace(ingest_path + ".tmp", ingest_path)
 
-    env = {k: os.environ[k] for k in PASS if os.environ.get(k) is not None}
     env.update(DLS)
     env.update(HOME=os.environ["HOME"], USER="apexruntime", PYTHONNOUSERSITE="1", PYTHONUNBUFFERED="1",
                GST_REGISTRY=os.path.join(GENERATED, "gst-registry.bin"), INGEST_CONFIG=ingest_path, OV_CACHE_DIR=cache,

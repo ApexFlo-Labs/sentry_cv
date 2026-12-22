@@ -80,8 +80,8 @@ def test_v9_enrollment_and_window_inputs_keep_their_fields(enrollment, tmp_path)
     assert desired.contract == "sentry-v9"
     assert desired.cameras[0].enrollment == camera["enrollment"]
     resolved = next(b for b in desired.cameras[0].config["v8"]["bindings"] if b["app"] == "scene_windows")
-    assert resolved["scene_windows"] == {"window_seconds": 2, "start_interval_seconds": 2,
-                                        "semantic_samples_per_window": 1, "action_enabled": True}
+    assert resolved["scene_windows"] == {"window_seconds": 4,
+                                        "semantic_samples_per_window": 4, "action_enabled": True}  # default 4 (user 2026-12-22)
     invalid = copy.deepcopy(enrollment)
     window = next(b for b in invalid["cameras"][0]["bindings"] if b["app"] == "scene_windows")
     window["scene_windows"] = {"window_seconds": 2, "start_interval_seconds": 1}

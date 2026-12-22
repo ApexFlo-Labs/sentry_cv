@@ -98,13 +98,28 @@ patch(ENGINE, [
         import hashlib
         rev["gen"] = rev.get("gen", 0) + 1  # review fix F4: this revision's generation, confirmed by each camera
         ack = {"sha": hashlib.sha256(raw).hexdigest(), "gen": rev["gen"], "wait": set(), "failed": [],
-               "deadline": time.time() + 45}
+               "starting": {}, "retiring": {}, "deadline": time.monotonic() + 45}
 '''),
     ('''                send(c, ("config", config), droppable=False)
                 changed.append(f"{c['name']}: settings applied live")
 ''', '''                send(c, ("config", config, rev["gen"]), droppable=False)
                 ack["wait"].add(c["name"])  # review fix F4: applied when the camera process confirms
                 changed.append(f"{c['name']}: settings sent live")
+'''),
+    ('''        for c in [c for c in cams if c["name"] not in by_id]:
+            remove_camera(c)
+''', '''        for c in [c for c in cams if c["name"] not in by_id]:
+            ack["retiring"][c["name"]] = c
+            remove_camera(c)
+'''),
+    ('''                restart_events(c, "new revision: fps, source or embedding profiles changed")
+''', '''                ack["starting"][c["name"]] = c
+                if not c.get("proc_restarting"):
+                    restart_events(c, "new revision: source or FPS changed")
+'''),
+    ('''                changed.append(f"{worker['camera_id']}: added ({add_camera(worker)})")
+''', '''                changed.append(f"{worker['camera_id']}: added ({add_camera(worker)})")
+                ack["starting"][worker["camera_id"]] = cams[-1]
 '''),
     ('''        log(f"new revision applied per camera: {changed or 'no camera changed'}")
 ''', '''        log(f"new revision applied per camera: {changed or 'no camera changed'}")
@@ -118,17 +133,29 @@ patch(ENGINE, [
         if ack is None:
             return
         ok_i, fail_i = event_worker.STATS.index("cfg_ok"), event_worker.STATS.index("cfg_fail")
+        ready_i = event_worker.STATS.index("ready_pid")
         by_name = {c["name"]: c for c in cams}
         for cam_name in list(ack["wait"]):
             c = by_name.get(cam_name)
-            if c is None or c["stats"][ok_i] >= ack["gen"]:
-                ack["wait"].discard(cam_name)
-            elif c["stats"][fail_i] >= ack["gen"]:
+            if c is None or c["stats"][fail_i] == ack["gen"]:
                 ack["wait"].discard(cam_name)
                 ack["failed"].append(cam_name)
-        no_answer = sorted(ack["wait"]) if time.time() > ack["deadline"] else []
-        if ack["wait"] and not no_answer:
+            elif c["stats"][ok_i] == ack["gen"] and c["proc"].is_alive():
+                ack["wait"].discard(cam_name)
+        for cam_name, c in tuple(ack["starting"].items()):
+            proc = c["proc"]
+            if c["proc_restarting"]:
+                continue
+            if not proc.is_alive():
+                ack["failed"].append(cam_name)
+                del ack["starting"][cam_name]
+            elif c["stats"][ready_i] == proc.pid:
+                del ack["starting"][cam_name]
+        ack["retiring"] = {name: c for name, c in ack["retiring"].items() if c["proc_restarting"]}
+        waiting = ack["wait"] | ack["starting"].keys() | ack["retiring"].keys()
+        if waiting and time.monotonic() < ack["deadline"]:
             return
+        no_answer = sorted(waiting)
         out = {"sha": ack["sha"], "ok": not ack["failed"] and not no_answer, "failed": ack["failed"],
                "no_answer": no_answer, "at": time.time()}
         tmp = DESIRED + ".applied.json.tmp"
@@ -142,9 +169,63 @@ patch(ENGINE, [
 '''),
     ('''    def watchdog():
         motion_gate.publish(cams)''', '''    def watchdog():
+        if not ms_proc.is_alive():
+            log(f"FATAL shared model server exited ({ms_proc.exitcode}); restarting with fresh model queues")
+            status[0] = MODEL_SERVER_EXIT
+            loop.quit()
+            return False
         resend_must()  # review fix F4
         check_ack()
         motion_gate.publish(cams)'''),
+    ('def _rate(fps):\n', 'MODEL_SERVER_EXIT = 7\n\n\ndef _rate(fps):\n'),
+    ('''    for c in cams:
+        try:
+            c["inbox"].put(("stop",), timeout=5)
+        except queue.Full:
+            pass
+    for c in cams:
+        c["proc"].join(timeout=20)
+''', '''    for c in cams:
+        if status[0] == MODEL_SERVER_EXIT:
+            # A model reply can never arrive. Let the supervisor rebuild the shared queues.
+            c["proc"].terminate()
+            continue
+        try:
+            c["inbox"].put(("stop",), timeout=5)
+        except queue.Full:
+            pass
+    for c in cams:
+        c["proc"].join(timeout=20)
+'''),
+    ('''    def start_events(c):
+        """Start c's event process from c["proc_args"]; main loop thread only (PR_SET_PDEATHSIG follows the creating thread)."""
+''', '''    def start_events(c):
+        """Start c's event process from c["proc_args"]; main loop thread only (PR_SET_PDEATHSIG follows the creating thread)."""
+        c["stats"][event_worker.STATS.index("ready_pid")] = 0
+        c["must_send"] = []
+'''),
+    ('''            time.sleep(1)
+            while True:
+                try:
+                    ms_responses[c["name"]].get_nowait()
+                except queue.Empty:
+                    break
+            old = c["proc"]
+            sys.argv[:] = _DLS_ARGV  # spawn re-runs this file in the child with the parent's current sys.argv
+            c["proc"] = ctx.Process(target=contract_glue.child, name=old.name, daemon=True, args=c["proc_args"])
+            c["proc"].start()
+            if c["bin"] is not None and c["seen"]:
+                send(c, ("status", "healthy", "none"), droppable=False)
+''', '''            start_events(c)
+'''),
+    ('''            if now - max(cam["last"], cam["t0"]) > (TIMEOUT if cam["seen"] else cam["grace"]):
+''', '''            timeout = max(TIMEOUT, 1 / cam["fps"] + 2) if cam["seen"] else cam["grace"]
+            if now - max(cam["last"], cam["t0"]) > timeout:
+'''),
+    ('''        cg.creader_attach_in(cam["creader"], ctypes.c_void_p(hash(src)))  # frame counting in C
+''', '''        ingress = cam["bin"].get_by_name("tail").get_static_pad("sink")
+        cg.creader_attach_in(cam["creader"], ctypes.c_void_p(hash(ingress)))  # arrival before the leaky queue
+'''),
     # F10
     ('''        for c in [c for c in cams if not c["proc"].is_alive() and not c.get("proc_restarting")]:
             c["restarts"] = c.get("restarts", 0) + 1
@@ -176,8 +257,16 @@ patch(ENGINE, [
 ])
 
 patch(WORKER, [
+    # F25: retain the configured rate in tracking and health telemetry.
+    ('fps = int(round(config["processing"]["fps"]))', 'fps = float(config["processing"]["fps"])'),
     # F4 confirmations + F3 counters in the shared stats
-    ('"pix_gone_event_dropped"]', '"pix_gone_event_dropped", "cfg_ok", "cfg_fail", "fire_frame_exact", "fire_frame_later"]'),
+    ('"pix_gone_event_dropped"]', '"pix_gone_event_dropped", "cfg_ok", "cfg_fail", "fire_frame_exact", "fire_frame_later", "ready_pid"]'),
+    ('''    t_ready, cpu_ready = time.monotonic(), sum(os.times()[:2])
+''', '''    stats[s["ready_pid"]] = os.getpid()
+    t_ready, cpu_ready = time.monotonic(), sum(os.times()[:2])
+'''),
+    ('                    v8.reconfigure(config)\n',
+     '                    v8.reconfigure(config, authoritative=len(message) > 2)\n'),
     ('''                    print(f"{time.strftime('%T')} {name}: settings of revision {v8.config['config_revision']} applied live", flush=True)
 ''', '''                    print(f"{time.strftime('%T')} {name}: settings of revision {v8.config['config_revision']} applied live", flush=True)
                     if len(message) > 2:  # review fix F4: confirmed to the engine

@@ -705,3 +705,29 @@ def test_exit_of_old_process_does_not_end_replacement_session(rig):
         assert r.mgr._sessions["cam-01"] is new and not new.done
     finally:
         r.mgr._sessions.clear()
+
+
+def test_failed_revision_waits_for_fresh_rollback_and_keeps_plan(rig, monkeypatch):
+    r = rig(enabled=False)
+    good = r.active.read_bytes()
+    active_hash = hashlib.sha256(good).hexdigest()
+    initial_plan = r.state.plan
+    confirmed = []
+    confirm = dls._confirmation
+
+    def reject_candidate(files, sha, timeout, **options):
+        assert r.state.active_revision == 1
+        assert r.state.plan == initial_plan
+        if sha != active_hash:
+            confirmed.append("candidate")
+            return {"ok": False, "failed": ["cam-02"], "no_answer": []}
+        confirmed.append("rollback")
+        assert options["not_before"] > 0
+        assert all(path.read_bytes() == good for path in files)
+        return confirm(files, sha, timeout, **options)
+
+    monkeypatch.setattr(dls, "_confirmation", reject_candidate)
+    assert "revision 2 not applied" in r.apply(2)
+    assert confirmed == ["candidate", "rollback"]
+    assert r.state.active_revision == 1
+    assert r.state.plan == initial_plan

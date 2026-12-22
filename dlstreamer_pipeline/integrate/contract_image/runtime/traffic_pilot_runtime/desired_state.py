@@ -75,7 +75,7 @@ class DesiredStateValidator:
             raise ValueError(f"desired state supports at most {MAX_CAMERAS} cameras")
         # No aggregate FPS cap (user decision 2026-12-17, as in V8 since 2026-11-16): every camera is processed at the
         # fps desired state asks for (8 cameras x 8 fps = 64 frames/s, more cameras = more frames). The V9 contract text
-        # (configuredMaximumAggregateFPS) is left unchanged.
+        # has no aggregate cap either (removed 2026-12-22).
         if data["edge_id"] != data["deployment_id"]:
             raise ValueError("edge_id must equal deployment_id")
         camera_ids: set[str] = set()
@@ -104,7 +104,7 @@ class DesiredStateValidator:
                     for key, field in self.schema["$defs"]["sceneWindows"]["properties"].items():
                         if "default" in field:
                             window.setdefault(key, field["default"])
-                    if window["start_interval_seconds"] < window["window_seconds"]:
+                    if window.get("start_interval_seconds", window["window_seconds"]) < window["window_seconds"]:
                         raise ValueError("overlapping scene windows are forbidden")
                     regions = [region["zone_id"] for region in window.get("warehouse_regions", [])]
                     if (len(regions) != len(set(regions)) or not set(regions).issubset(binding["geometry_ids"])

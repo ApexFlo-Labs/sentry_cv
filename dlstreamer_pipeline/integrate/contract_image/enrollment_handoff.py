@@ -12,6 +12,7 @@ from pathlib import Path
 MAX_MANIFEST_BYTES = 1 << 20
 MAX_CROP_BYTES = 1 << 20
 MAX_CROPS = 9
+REPLY_TIMEOUT = 240.0  # Includes time for the scheduler to return its delivery timeout.
 
 
 def socket_path():
@@ -35,10 +36,12 @@ def submit(manifest, parts):
             conn.sendall(raw)
             for item in manifest["evidence"]:
                 conn.sendall(parts[item["part_name"]])
-            conn.settimeout(None)
+            conn.settimeout(REPLY_TIMEOUT)
             with conn.makefile("rb") as response:
                 line = response.readline(4096)
             return json.loads(line)
+    except TimeoutError:
+        return {"status": 0, "ok": False, "reason": "delivery_handoff_timeout"}
     except (OSError, ValueError):
         return {"status": 0, "ok": False, "reason": "scheduler_unavailable"}
 
