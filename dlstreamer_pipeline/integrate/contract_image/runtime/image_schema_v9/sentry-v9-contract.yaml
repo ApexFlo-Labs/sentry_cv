@@ -354,7 +354,7 @@ managementCompatibility:
   dashboard: show_per_camera_state_reason_and_last_reliable_at
   deploymentStatus: remain_ready_when_runtime_is_operational_even_if_one_or_more_cameras_are_unavailable
 resources:
-  recommendedMaxCameraStreams: 9  # 9 cameras x 8 fps verified on intel-core-ultra-285h 2026-12-22
+  recommendedMaxCameraStreams: 50  # user decision 2026-12-22: same as hardCapCameraStreams and configuredMaximumCameras
   hardCapCameraStreams: 50
   cpu:
     request: '6'
