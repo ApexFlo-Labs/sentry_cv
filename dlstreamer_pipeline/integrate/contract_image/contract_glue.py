@@ -243,6 +243,26 @@ class ConnReply:
         self.conn, self._lock = state["conn"], threading.Lock()
 
 
+def renew_reply_channels(ctx, name, requests, responses, paths):
+    """C8 fix (2026-12-22): new model-server reply channels for a camera's restarted event process.
+
+    A process killed while waiting for a reply (model_server.Remote -> get(timeout=60)) can keep the old channel's
+    cross-process read lock (multiprocessing.Queue) or leave half a reply in a pipe; reusing that channel left the
+    restarted camera "healthy" but with no events, for good. Each restart therefore gets new pipes (main and, with scene
+    windows, "#scene"), registered with the model server by "__add__" before the new process can send a request (the
+    same message a live-added camera uses). Returns the event process's paths dict with the new channels."""
+    paths = dict(paths)
+    for key, entry in ((name, "model_server"), (name + "#scene", "scene_server")):
+        if key not in responses:
+            continue
+        reader_end, writer_end = ctx.Pipe(duplex=False)
+        responses[key] = ConnReply(reader_end)
+        requests.put(("__add__", key, ConnReply(writer_end)))
+        if entry in paths:
+            paths[entry] = (requests, responses[key])
+    return paths
+
+
 def stop_requested():
     return bool(STOP_FILE) and os.path.exists(STOP_FILE)
 
