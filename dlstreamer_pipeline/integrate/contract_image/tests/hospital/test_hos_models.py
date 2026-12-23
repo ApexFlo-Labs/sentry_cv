@@ -159,3 +159,22 @@ def test_cpu_device_refused(monkeypatch):
     monkeypatch.delenv("STAFF_DEVICE")
     with pytest.raises(ValueError):
         hm.check_devices("CPU")
+
+
+def test_server_sends_small_pose_rows():
+    """Contract run 2026-12-23: the raw pose output is 1.2 MB per reply; the server sends only the kept rows."""
+    out = np.zeros((1, 56, 5376), np.float32)
+    out[0, 0:5, 3] = (256, 256, 100, 400, 0.9)
+    out[0, 0:5, 7] = (258, 256, 100, 400, 0.8)   # overlaps the first: dropped by NMS
+    out[0, 0:5, 9] = (50, 60, 40, 80, 0.6)
+    out[0, 5:56, 3] = np.arange(51)
+    rows = hm.pose_rows(out)
+    assert rows.shape == (2, 56) and rows.dtype == np.float32 and rows.nbytes < 1000
+    assert hm.SERVER_OUTPUT["fall_pose"] is hm.pose_rows
+    got, want = hm.rows_to_cands(rows), hm.decode_pose(out)
+    assert len(got) == len(want) == 2
+    for (b1, s1, k1), (b2, s2, k2) in zip(got, want):
+        assert np.allclose(b1, b2) and s1 == s2 and np.allclose(k1, k2)
+    assert hm.pose_rows(np.zeros((1, 56, 5376), np.float32)).shape == (0, 56)
+    logits = np.array([[0.1, 2.0]], np.float32)
+    assert hm.SERVER_OUTPUT["staff"](logits) is logits

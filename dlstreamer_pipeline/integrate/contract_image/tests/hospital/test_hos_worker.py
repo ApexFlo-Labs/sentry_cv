@@ -4,6 +4,8 @@ import time
 
 import numpy as np
 
+import hos_models as hm
+
 from hos_worker import HosJob, HosWorker
 
 
@@ -17,7 +19,8 @@ def synthetic_pose_output():
 
 
 def worker(remote=None, crop=None, maxsize=8):
-    remote = remote or (lambda kind: (lambda tensor: synthetic_pose_output() if kind == "fall_pose" else np.array([[0.0, 2.0]])))
+    remote = remote or (lambda kind: (lambda tensor: hm.pose_rows(synthetic_pose_output()) if kind == "fall_pose"
+                                       else np.array([[0.0, 2.0]])))  # the server replies with the kept pose rows
     crop = crop or (lambda pts, x1, y1, x2, y2: np.zeros((y2 - y1, x2 - x1, 3), np.uint8))
     w = HosWorker("cam", remote, crop, maxsize=maxsize)
     w.start()
@@ -111,3 +114,39 @@ def test_worker_staff_result():
     res = wait_for(w.results)
     assert len(res) == 1 and res[0].staff_prob > 0.85 and w.counters["staff_req"] == 1
     w.stop()
+
+
+def test_drain_leftovers_survives_a_torn_reply():
+    """Contract run 2026-12-23 (C6): an event process stopped half-way through reading a 1.2 MB pose reply left the
+    rest of the message in its old reply pipe; the engine's leftover drain then raised UnpicklingError and the camera
+    could not be added live. A torn leftover must only end the drain (the line is replaced right after)."""
+    import multiprocessing as mp
+    import queue
+    import contract_glue
+    reader, writer = mp.Pipe(duplex=False)
+    writer.send_bytes(b"\x00" * 64)  # the tail of a message whose start was read by the stopped process
+    q = contract_glue.ConnReply(reader)
+    assert contract_glue.drain_leftovers(q) == 0
+    plain = queue.Queue()
+    for item in (1, 2, 3):
+        plain.put(item)
+    assert contract_glue.drain_leftovers(plain) == 3 and plain.empty()
+
+
+def test_stop_waits_for_the_request_in_progress():
+    """Contract run 2026-12-23: the event process closed the camera's frame memory while a staff crop was still being
+    cut ("operation forbidden on released memoryview"). stop() returns only after the job in progress ends."""
+    import threading
+    import time
+    started, finished = threading.Event(), threading.Event()
+
+    def slow_crop(pts, x1, y1, x2, y2):
+        started.set()
+        time.sleep(0.3)
+        finished.set()
+        return np.zeros((y2 - y1, x2 - x1, 3), np.uint8)
+    w = worker(crop=slow_crop)
+    w.submit(job("staff"))
+    assert started.wait(2)
+    w.stop()
+    assert finished.is_set() and not w.is_alive()

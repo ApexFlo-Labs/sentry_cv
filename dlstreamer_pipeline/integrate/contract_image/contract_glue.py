@@ -246,6 +246,23 @@ class ConnReply:
 LINES = (("", "model_server"), ("#scene", "scene_server"), ("#hos", "hos_server"))  # V9-hos: "#hos" pose/staff line
 
 
+def drain_leftovers(q) -> int:
+    """Empty a reply channel meant for a camera's previous event process; returns how many messages were dropped.
+    V9-hos (contract run 2026-12-23, C6): a process stopped half-way through reading a large reply (a raw pose output
+    is 1.2 MB, far above a pipe buffer) leaves the rest of that message in the pipe; reading it raises (e.g.
+    UnpicklingError). That ends the drain: the channel is replaced by renew_reply_channels right after."""
+    import queue
+    dropped = 0
+    while True:
+        try:
+            q.get_nowait()
+        except queue.Empty:
+            return dropped
+        except Exception:  # noqa: BLE001 - a torn leftover: nothing more to read from this old channel
+            return dropped
+        dropped += 1
+
+
 def renew_reply_channels(ctx, name, requests, responses, paths):
     """C8 fix (2026-12-22): every event process of a camera gets its OWN model-server lines (request + reply).
 

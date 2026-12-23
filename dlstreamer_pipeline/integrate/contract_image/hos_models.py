@@ -52,28 +52,39 @@ def _iou_one(box, boxes):
     return np.where(union > 0, inter / np.maximum(union, 1e-9), 0.0)
 
 
-def decode_pose(out, conf=0.35, iou=0.7):
-    """[1,56,N] or [56,N] (cx, cy, w, h, score, 17 x (x, y, visibility)) -> [(xyxy, score, kpts(17,3))] in letterbox
-    pixels, score-filtered and greedy NMS (as Ultralytics non_max_suppression for one class)."""
+def pose_rows(out, conf=0.35, iou=0.7):
+    """Model server: [1,56,N] or [56,N] (cx, cy, w, h, score, 17 x (x, y, visibility)) -> float32 (K, 56) rows kept
+    after the score filter and greedy NMS (as Ultralytics non_max_suppression for one class), box as x1, y1, x2, y2
+    in letterbox pixels. A raw output is 1.2 MB; K rows are a few hundred bytes (contract run 2026-12-23)."""
     a = np.asarray(out, dtype=np.float32)
     a = a[0] if a.ndim == 3 else a
     keep = a[4] >= conf
     if not keep.any():
-        return []
-    sel = a[:, keep].T
-    xy = sel[:, 0:2]
+        return np.zeros((0, 56), np.float32)
+    sel = a[:, keep].T.copy()
     wh = sel[:, 2:4] / 2
-    boxes = np.concatenate([xy - wh, xy + wh], axis=1)
+    sel[:, 0:4] = np.concatenate([sel[:, 0:2] - wh, sel[:, 0:2] + wh], axis=1)
     order = np.argsort(-sel[:, 4], kind="stable")
-    result = []
+    kept = []
     while order.size:
         i = order[0]
-        result.append((boxes[i].copy(), float(sel[i, 4]), sel[i, 5:56].reshape(17, 3).copy()))
+        kept.append(i)
         if order.size == 1:
             break
         rest = order[1:]
-        order = rest[_iou_one(boxes[i], boxes[rest]) <= iou]
-    return result
+        order = rest[_iou_one(sel[i, 0:4], sel[rest, 0:4]) <= iou]
+    return np.ascontiguousarray(sel[kept], dtype=np.float32)
+
+
+def rows_to_cands(rows):
+    """Worker: pose_rows output -> [(xyxy, score, kpts(17,3))] in letterbox pixels."""
+    rows = np.asarray(rows, dtype=np.float32).reshape(-1, 56)
+    return [(r[0:4].copy(), float(r[4]), r[5:56].reshape(17, 3).copy()) for r in rows]
+
+
+def decode_pose(out, conf=0.35, iou=0.7):
+    """Raw output -> candidates (pose_rows + rows_to_cands; used by the parity check)."""
+    return rows_to_cands(pose_rows(out, conf, iou))
 
 
 def to_frame(xyxy, kpts, origin, scale, pad_x, pad_y):
@@ -156,6 +167,7 @@ def submit_or_skip(queue, lock, tensor, userdata, reply):
 
 KINDS = ("fall_pose", "staff")  # model-server kinds ("pose" is already WHENet head pose)
 SERVER_INPUT = {"fall_pose": pose_tensor, "staff": staff_tensor}
+SERVER_OUTPUT = {"fall_pose": pose_rows, "staff": lambda logits: logits}  # what the server replies with
 
 
 def check_devices(server_device):

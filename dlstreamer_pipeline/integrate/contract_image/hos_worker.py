@@ -80,10 +80,14 @@ class HosWorker(threading.Thread):
                 got.append(r)
         return got
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 2.0) -> None:
+        """Stop and wait (up to timeout) for the request in progress: the caller closes the camera's frame memory
+        next (contract run 2026-12-23: a crop cut from released memory)."""
         with self.cv:
             self.running = False
             self.cv.notify()
+        if self.is_alive() and threading.current_thread() is not self:
+            self.join(timeout)
 
     def run(self):
         while True:
@@ -100,7 +104,7 @@ class HosWorker(threading.Thread):
                 result = self._work(job)
             except Exception as exc:  # noqa: BLE001 - one failed request never stops the worker
                 self.counters["errors"] += 1
-                if self.counters["errors"] <= 5:
+                if self.counters["errors"] <= 5 and self.running:  # after stop: the camera is going away
                     print(f"{self.name}: {job.kind} request failed: {type(exc).__name__}: {exc}", flush=True)
                 continue
             if result is not None:
@@ -132,7 +136,7 @@ class HosWorker(threading.Thread):
             self.counters["pose_skipped"] += 1
             return None
         cands = []
-        for xyxy, score, kp in hm.decode_pose(out):
+        for xyxy, score, kp in hm.rows_to_cands(out):  # the server sends the kept rows (hos_models.pose_rows)
             b, k = hm.to_frame(xyxy, kp, (x1, y1), scale, px, py)
             cands.append((b, score, k))
         match = hm.best_match(cands, job.box, min_iou=0.1 if job.pad > 0.2 else 0.3)

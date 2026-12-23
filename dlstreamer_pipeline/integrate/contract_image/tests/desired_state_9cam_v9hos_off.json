@@ -1,0 +1,26 @@
+{
+ "contract": "sentry-v9-hos",
+ "schema_version": "9.0",
+ "deployment_id": "v9-smoke",
+ "edge_id": "v9-smoke",
+ "revision": 1,
+ "cameras": [
+  {
+   "camera_id": "cam01",
+   "source": "file:/run/secrets/sentinel/cameras/cam01.url",
+   "fps": 8,
+   "bindings": [
+    {
+     "use_case_id": "cam01-scene-1",
+     "app": "scene_windows",
+     "scope": "full_frame",
+     "geometry_ids": [],
+     "object_types": [],
+     "embedding_profile_ids": [
+      "siglip2-base-v1"
+     ]
+    }
+   ]
+  }
+ ]
+}

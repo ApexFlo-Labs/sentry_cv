@@ -17,7 +17,7 @@ from pathlib import Path
 IMAGE, BASE, FIXTURE, OUT = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
 N, SECONDS = int(sys.argv[5]), int(sys.argv[6]) if len(sys.argv) > 6 else 300
 REPO, HERE = Path.home() / "Documents/sentry_cv", Path(__file__).resolve().parent
-SCHEMAS = HERE.parent / "runtime/image_schema"  # the image's own contract (2026-12-09; was sentry_cv/newdetails)
+SCHEMAS = HERE.parent / "runtime/image_schema_v9_hos"  # V9-hos: the image's own contract (was runtime/image_schema = V8)
 PORT, NAME, PORT0 = 18497, "dlsint-limits", 19901
 
 

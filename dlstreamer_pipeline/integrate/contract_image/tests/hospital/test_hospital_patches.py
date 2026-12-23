@@ -83,3 +83,16 @@ def test_build_ships_hospital_contract():
     build = (CI / "build.sh").read_text()
     assert '"$B/runtime/image_schema_v9_hos"' in build and "ln -s image_schema_v9_hos" in build
     assert '"$B/runtime/image_schema_v9" ' not in build
+
+
+def test_leftover_drain_cannot_fail_a_live_add(tree):
+    src = (tree / "integrate/integrate9.py").read_text()
+    assert "contract_glue.drain_leftovers(q)" in src
+    start = src.index("    def start_events(c):")
+    body = src[start:src.index("args = list(c[\"proc_args\"])", start)]
+    assert "q.get_nowait()" not in body
+
+
+def test_server_replies_with_pose_rows(tree):
+    src = (tree / "integrate/model_server.py").read_text()
+    assert "hos_models.SERVER_OUTPUT[" in src

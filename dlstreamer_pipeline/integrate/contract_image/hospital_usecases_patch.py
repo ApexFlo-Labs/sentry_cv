@@ -99,9 +99,21 @@ HOLD = [(
     '        c["hdr"][:] = 0\n'
     '        motion_gate.set_hold(c)  # hospital_usecases_patch.py: H[110] keeps a fall camera\'s gate active\n', 2)]
 
+# Part 6 (integrate9.py, contract run 2026-12-23 C6): the leftover drain before a camera's event process starts must
+# not raise on a torn reply (a stopped process can leave half of a large reply in its old pipe).
+DRAIN = [(
+    """            while True:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+        args = list(c["proc_args"])""",
+    """            contract_glue.drain_leftovers(q)  # hospital_usecases_patch.py: a torn leftover ends the drain
+        args = list(c["proc_args"])""")]
+
 if __name__ == "__main__":
     root = Path(sys.argv[1])
-    patch(root / "integrate9.py", HOS_LINE + HOLD)
+    patch(root / "integrate9.py", HOS_LINE + HOLD + DRAIN)
     patch(root / "v8code/pipeline/v8_events.py", RULES)
     patch(root / "event_worker_shm.py", WORKER)
     patch(root / "v8code/pipeline/sentinel_v8_handoff.py", DELIVERY)
