@@ -135,3 +135,12 @@ def test_recovery_waits_for_its_detection_and_drops_if_it_failed(tree):
     order.finished(_req("fall_detected", "e2"), True)
     assert order.release(_req("fall_recovered", "e2")) is True
     assert order.release(_req("person_feature_sample", None)) is True
+
+
+def test_hospital_device_switches_reach_the_engine():
+    """Final review I11: FALL_POSE_DEVICE / STAFF_DEVICE must pass the worker's environment allow-list."""
+    import ast
+    src = (CI / "worker_root/services/worker/stream_fleet_openvino.py").read_text()
+    names = next(ast.literal_eval(n.value) for n in ast.parse(src).body
+                 if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "PASS")
+    assert "FALL_POSE_DEVICE" in names and "STAFF_DEVICE" in names
