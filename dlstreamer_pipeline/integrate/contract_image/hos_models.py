@@ -152,3 +152,21 @@ def submit_or_skip(queue, lock, tensor, userdata, reply):
             return True
     reply(userdata[1], None)
     return False
+
+
+KINDS = ("fall_pose", "staff")  # model-server kinds ("pose" is already WHENet head pose)
+SERVER_INPUT = {"fall_pose": pose_tensor, "staff": staff_tensor}
+
+
+def check_devices(server_device):
+    """Model server start: (fall_pose device, staff device). FALL_POSE_DEVICE / STAFF_DEVICE, default the server's.
+    GPU or NPU only; the hospital build also refuses any *_DEVICE switch set to CPU (no model on the CPU, ever)."""
+    import os
+    cpu = sorted(k for k, v in os.environ.items() if k.endswith("_DEVICE") and v.strip().upper().split(".")[0] == "CPU")
+    if cpu:
+        raise ValueError(f"hospital build: CPU inference refused ({', '.join(cpu)})")
+    devices = (os.getenv("FALL_POSE_DEVICE") or server_device, os.getenv("STAFF_DEVICE") or server_device)
+    for kind, dev in zip(KINDS, devices):
+        if str(dev).strip().upper().split(".")[0] not in ("GPU", "NPU"):
+            raise ValueError(f"hospital build: {kind} needs a GPU or NPU device, got {dev!r}")
+    return devices

@@ -1,0 +1,5 @@
+# V9-hos model files (not in git): build.sh HOS_MODELS=<folder with these four files>
+6c209ecbd36c69cac695fce5d3a5e2e88314aa49261b81497cd722100d02dd35  yolo11n-pose.xml
+49f91f00b6639401e7f82465c3c666fe5adb64b267eb6704dbfff96131e8d0e2  yolo11n-pose.bin
+1e7e915c3a8b12d1593e8732b16fcf46e71011e3a1576b5efe02b8dd0ae5fd83  staffclassifier.xml
+9a146006c37c709e3a8a8a8f66ab746e49dfcb378663682237259b5458d37ecf  staffclassifier.bin

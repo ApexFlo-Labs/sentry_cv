@@ -1,0 +1,35 @@
+"""Hospital patches applied to her engine by build.sh (steps 1-2 only, no image)."""
+import hashlib
+import subprocess
+
+import pytest
+
+from patched_tree import build
+
+PINNED = {
+    "yolo11n-pose.xml": "6c209ecbd36c69cac695fce5d3a5e2e88314aa49261b81497cd722100d02dd35",
+    "yolo11n-pose.bin": "49f91f00b6639401e7f82465c3c666fe5adb64b267eb6704dbfff96131e8d0e2",
+    "staffclassifier.xml": "1e7e915c3a8b12d1593e8732b16fcf46e71011e3a1576b5efe02b8dd0ae5fd83",
+    "staffclassifier.bin": "9a146006c37c709e3a8a8a8f66ab746e49dfcb378663682237259b5458d37ecf",
+}
+
+
+@pytest.fixture(scope="session")
+def tree(tmp_path_factory):
+    return build(tmp_path_factory.mktemp("hos"))
+
+
+def test_models_patch_applies_once(tree):
+    ms = (tree / "integrate/model_server.py").read_text()
+    assert "hos_models.KINDS" in ms and "submit_or_skip" in ms
+    assert 'ms_paths["fall_pose"]' in (tree / "integrate/integrate9.py").read_text()
+    for f in ("hos_models.py", "fall_rules.py", "staff_vote.py"):
+        assert (tree / "integrate" / f).is_file()
+    subprocess.run(["python3", "-c", "import ast,sys; ast.parse(open(sys.argv[1]).read())",
+                    str(tree / "integrate/model_server.py")], check=True)
+
+
+def test_models_present_and_pinned(tree):
+    for name, digest in PINNED.items():
+        path = tree / "integrate/models/hospital" / name
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest

@@ -17,6 +17,9 @@ IMAGE=localhost/sentinel-cv-dls-integrate:$TAG
 # 2026-12-04: no silent fallback to the base image's old GPU stack (25.18). A build without GPU_DEBS crashed every
 # worker at startup ("longjmp causes uninitialized stack frame", exit -11). GPU_DEBS=none builds on the base stack on purpose.
 [ -n "${GPU_DEBS:-}" ] || { echo "GPU_DEBS not set: give the folder with the pinned .debs (gpu_debs.sha256), or GPU_DEBS=none for the base image's GPU stack"; exit 1; }
+# V9-hos: the pose and staff model files are not in git; HOS_MODELS=<folder> holds exactly the files pinned in hospital_models.sha256
+[ -n "${HOS_MODELS:-}" ] || { echo "HOS_MODELS not set: give the folder with the hospital model files (hospital_models.sha256)"; exit 1; }
+(cd "$HOS_MODELS" && grep -v '^#' "$B/hospital_models.sha256" | sha256sum -c --quiet) || { echo "HOS_MODELS does not match hospital_models.sha256"; exit 1; }
 # every switch the image sets must reach the engine (its environment allow-list), or it is silently off (2026-12-04)
 python3 "$B/tests/check_env_allowlist.py" "$B" | grep -v "^note" || true
 python3 "$B/tests/check_env_allowlist.py" "$B" > /dev/null || { echo "image switch not passed to the engine (see FAIL above)"; exit 1; }
@@ -41,11 +44,14 @@ cp "$C/models/traffic-v11/openvino/smoke_fire.xml" "$C/models/traffic-v11/openvi
 for d in traffic-v11 surveillance scene; do cp -r "$C/models/$d" "$R/group_ingest/secmodels/"; done
 ln -s /tmp/sentinel/ov_cache "$R/ov_cache"           # her OpenVINO cache path -> writable /tmp/sentinel
 sed -i "s#/home/admin1/chandana_optimization#/opt/dls-integrate/home/chandana_optimization#g" "$R/group_ingest/app/test_nomux.json"
+mkdir -p "$R/integrate/models/hospital"   # V9-hos: pose + staff models (pinned, from HOS_MODELS)
+grep -v '^#' "$B/hospital_models.sha256" | while read -r _ f; do cp "$HOS_MODELS/$f" "$R/integrate/models/hospital/"; done
 rm -rf "$C/dlstreamer_pipeline" "$C/edge_app" "$C/models"
 
 echo "== 2. contract glue (copies only; every edit must match exactly once)"
 cp "$B/contract_glue.py" "$B/motion_gate.py" "$B/face_gate.py" "$B/scene_windows.py" "$B/usecase_gates.py" \
    "$B/face_profile.py" "$B/enrollment_handoff.py" "$R/integrate/"
+cp "$B/hos_models.py" "$B/fall_rules.py" "$B/staff_vote.py" "$R/integrate/"   # V9-hos: fall + staff
 python3 "$B/apply_contract_patch.py" "$R/integrate"
 python3 "$B/t2_parity_patch.py" "$R/integrate"   # T2 parity functions (user decision 2026-11-24)
 python3 "$B/face_patch.py" "$R/integrate"        # WHENet pose + clear-face gate (user decision 2026-11-24)
@@ -62,6 +68,7 @@ python3 "$B/review_fixes_patch.py" "$R/integrate" # whole-pipeline review fixes 
 python3 "$B/v9_wire_patch.py" "$R/integrate"      # V9 wire fields and native face profile, applied after the V8 patches
 python3 "$B/v9_delivery_patch.py" "$R/integrate"  # V9 queue pressure, status writes and enrollment delivery deadline
 python3 "$B/restart_channels_patch.py" "$R/integrate"  # each camera event process: own model-server request and reply lines (C8 fix 2026-12-22)
+python3 "$B/hospital_models_patch.py" "$R/integrate"   # V9-hos: fall_pose + staff kinds in the shared model server (never wait, never CPU)
 # Code the image never runs (review 2026-12-09: nothing imports it; the only dynamic loader, contract_glue.child, starts
 # model_server / handoff_host / event_worker_shm). Left out of the image; the build stops if anything still imports it.
 UNUSED="runtime_supervisor sysmon v8code/pipeline/multi_camera_gst v8code/pipeline/dls_secondary v8code/pipeline/tracking

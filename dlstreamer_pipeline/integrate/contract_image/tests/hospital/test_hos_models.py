@@ -139,3 +139,23 @@ def test_full_queue_replies_skip_without_waiting():
     q = FakeQueue(True)
     assert hm.submit_or_skip(q, threading.Lock(), np.zeros(1), ("cam", 8), lambda *a: replies.append(a)) is True
     assert q.started == [("cam", 8)] and len(replies) == 1
+
+
+def test_cpu_device_refused(monkeypatch):
+    monkeypatch.delenv("FALL_POSE_DEVICE", raising=False)
+    monkeypatch.delenv("STAFF_DEVICE", raising=False)
+    assert hm.check_devices("NPU") == ("NPU", "NPU")
+    monkeypatch.setenv("STAFF_DEVICE", "GPU.0")
+    assert hm.check_devices("NPU") == ("NPU", "GPU.0")
+    monkeypatch.setenv("FALL_POSE_DEVICE", "CPU")
+    with pytest.raises(ValueError):
+        hm.check_devices("NPU")
+    monkeypatch.setenv("FALL_POSE_DEVICE", "GPU")
+    monkeypatch.setenv("FIRE_DEVICE", "cpu")  # any *_DEVICE switch set to CPU is refused in the hospital build
+    with pytest.raises(ValueError):
+        hm.check_devices("NPU")
+    monkeypatch.delenv("FIRE_DEVICE")
+    monkeypatch.delenv("FALL_POSE_DEVICE")
+    monkeypatch.delenv("STAFF_DEVICE")
+    with pytest.raises(ValueError):
+        hm.check_devices("CPU")
