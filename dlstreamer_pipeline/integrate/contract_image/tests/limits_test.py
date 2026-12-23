@@ -18,7 +18,14 @@ IMAGE, BASE, FIXTURE, OUT = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sy
 N, SECONDS = int(sys.argv[5]), int(sys.argv[6]) if len(sys.argv) > 6 else 300
 REPO, HERE = Path.home() / "Documents/sentry_cv", Path(__file__).resolve().parent
 SCHEMAS = HERE.parent / "runtime/image_schema_v9_hos"  # V9-hos: the image's own contract (was runtime/image_schema = V8)
-PORT, NAME, PORT0 = 18497, "dlsint-limits", 19901
+PORT, NAME, PORT0 = 18497, "dlsint-limits", int(os.getenv("PORT0", "19901"))
+
+
+def _port_busy(port):
+    """2026-12-23: replay servers left running since 12-04 held 19901-19908, so cameras silently got THEIR videos."""
+    import socket
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", port)) == 0
 
 
 def get(path):
@@ -59,6 +66,8 @@ def main():
     (OUT / "agent-mode").write_text("ok")
     procs = []
     for i, cam in enumerate(state["cameras"]):
+        if _port_busy(PORT0 + i):
+            sys.exit(f"port {PORT0 + i} is already served by another process: set PORT0 to a free range")
         (OUT / "secrets" / f"{cam['camera_id']}.url").write_text(f"tcp://127.0.0.1:{PORT0 + i}\n")
         procs.append(subprocess.Popen(["python3", str(REPO / "scripts/isolated_validation/reconnecting_replay.py"), "--fixture",
                                        FIXTURE, "--port", str(PORT0 + i)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))

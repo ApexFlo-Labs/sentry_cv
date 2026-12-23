@@ -165,12 +165,15 @@ def test_reattach_continues_episode():
 def test_reattach_ambiguous_refuses():
     tr = FallTracker()
     ev, t = fast_fall(tr, "a")
-    ev2, t = fast_fall(tr, "c")
+    far = (DOWN[0] + 150, DOWN[1], DOWN[2] + 150, DOWN[3])   # a second fall 150 px away (not the same spot)
+    ev2, t = fast_fall(tr, "c", down=far)
+    assert kinds(ev2) == ["fall_detected"]
     for _ in range(8):
         tr.missing("a", t)
         tr.missing("c", t)
         t += DT
-    assert tr.reattach("b", t, DOWN) is None
+    mid = (135, 230, 335, 320)                               # centre within one box height of both
+    assert tr.reattach("b", t, mid) is None
 
 
 def test_staff_kneeling_not_fall_until_immobile():
@@ -233,3 +236,32 @@ def test_one_ambiguous_pose_in_bed_is_not_upright():
     ev += tr.observe("a", t, MID, pose=Pose(fallen=False, torso_deg=30.0, t=t, lower_body=legs), beds=[BED])
     run(tr, "a", round(t + DT, 3), t + 20.0, DOWN, ev, beds=[BED], pose=lying)
     assert ev == []
+
+
+def test_second_track_on_the_same_fallen_person_never_alerts_twice():
+    """fall-04 clip in the image: the detector lost the man as he fell (searches confirmed the fall) while a new track
+    started on his legs at the same spot; that track must not raise a second fall_detected. It takes over the episode
+    of the lost track (so a later recovery belongs to the same fall)."""
+    tr = FallTracker()
+    ev, t = fast_fall(tr, "a")
+    legs = (150, 270, 260, 320)                       # part of DOWN, w/h 2.2
+    for _ in range(2):
+        tr.missing("a", t)
+        t += DT
+    lying = lambda t: Pose(fallen=True, torso_deg=10.0, t=t)
+    t = run(tr, "b", t, t + 6.0, legs, ev, pose=lying)
+    assert kinds(ev) == ["fall_detected"]
+    assert tr.open_episode("b") == ev[0].episode_id and tr.open_episode("a") is None
+
+
+def test_two_tracks_seen_on_one_fall_alert_once():
+    tr = FallTracker()
+    ev = []
+    t = run(tr, "a", 0.0, 2.0, UP, ev)
+    run(tr, "b", 0.0, 2.0, (110, 110, 150, 310), ev)
+    t2 = t
+    while t2 < 8.0 - 1e-9:
+        ev += tr.observe("a", round(t2, 3), DOWN)
+        ev += tr.observe("b", round(t2, 3), (70, 262, 255, 322))
+        t2 += DT
+    assert kinds(ev) == ["fall_detected"]

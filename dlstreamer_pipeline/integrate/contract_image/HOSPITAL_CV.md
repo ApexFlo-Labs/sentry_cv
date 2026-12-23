@@ -52,6 +52,8 @@ dataclass defaults in those files; desired state does not change them.
   re-attached to an open episode when it is itself down (w/h ≥ 0.85; a standing person never takes over an
   episode) and IoU ≥ 0.5 with the last box (unique) or its centre is within one box height, within 120 s; the 2 s
   upright count starts from zero after re-attach. After 120 s unseen the episode closes without an event.
+- One fall, one alarm: a track confirming a fall where another open fall already is (IoU >= 0.3 or centre within one
+  box height) raises nothing; if that other track is lost, it takes over its episode (fall-04 clip: legs track).
 - Tracking loss or occlusion is never a recovery.
 - While anyone is watched, the camera's motion gate is held awake (header slot 110) so no frame is skipped.
 

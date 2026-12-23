@@ -196,6 +196,13 @@ class FallTracker:
             context = "beside_bed"
         severity = "critical" if fast or fall_type == "bed_fall" else "warning"
         st["alerted_since"] = st["down_since"]
+        near = self._open_near(subject, t)
+        if near is not None:  # one fall, two tracks (fall-04 clip): never a second fall_detected for the same spot
+            other = self._s[near]
+            if other["last_seen"] < t:  # that track is lost: this one continues its episode (no new event)
+                st["episode"], st["up_acc"], st["prev_upright"] = other["episode"], 0.0, False
+                del self._s[near]
+            return []
         st["episode"] = {"id": str(uuid.uuid4()), "fall_type": fall_type, "severity": severity,
                          "bed_context": context, "down_started_at": st["down_since"]}
         return [FallEvent("fall_detected", subject, st["episode"]["id"], t, st["box"], fall_type, severity, context,
@@ -227,6 +234,20 @@ class FallTracker:
         st["last_t"], st["prev_upright"], st["up_acc"] = None, False, 0.0  # recovery restarts from zero after the gap
         self._s[subject] = st
         return found[0]
+
+    def _open_near(self, subject, t) -> str | None:
+        """Another subject with an open episode at this subject's spot (IoU >= 0.3 or centre within one box height),
+        seen within reattach_s."""
+        box = self._s[subject]["box"]
+        h = max(1.0, box[3] - box[1])
+        cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+        for other, st in self._s.items():
+            if other == subject or st["episode"] is None or st["box"] is None or t - st["last_seen"] > self.c.reattach_s:
+                continue
+            b = st["box"]
+            if _iou(box, b) >= 0.3 or (((b[0] + b[2]) / 2.0 - cx) ** 2 + ((b[1] + b[3]) / 2.0 - cy) ** 2) ** 0.5 <= h:
+                return other
+        return None
 
     def close(self, subject) -> None:
         self._s.pop(subject, None)
