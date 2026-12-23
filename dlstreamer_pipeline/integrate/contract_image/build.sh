@@ -51,7 +51,7 @@ rm -rf "$C/dlstreamer_pipeline" "$C/edge_app" "$C/models"
 echo "== 2. contract glue (copies only; every edit must match exactly once)"
 cp "$B/contract_glue.py" "$B/motion_gate.py" "$B/face_gate.py" "$B/scene_windows.py" "$B/usecase_gates.py" \
    "$B/face_profile.py" "$B/enrollment_handoff.py" "$R/integrate/"
-cp "$B/hos_models.py" "$B/fall_rules.py" "$B/staff_vote.py" "$B/hos_worker.py" "$R/integrate/"   # V9-hos: fall + staff
+cp "$B/hos_models.py" "$B/fall_rules.py" "$B/staff_vote.py" "$B/hos_worker.py" "$B/hospital.py" "$R/integrate/"   # V9-hos: fall + staff
 python3 "$B/apply_contract_patch.py" "$R/integrate"
 python3 "$B/t2_parity_patch.py" "$R/integrate"   # T2 parity functions (user decision 2026-11-24)
 python3 "$B/face_patch.py" "$R/integrate"        # WHENet pose + clear-face gate (user decision 2026-11-24)

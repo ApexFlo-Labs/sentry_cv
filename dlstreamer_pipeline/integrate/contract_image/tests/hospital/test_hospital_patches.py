@@ -41,3 +41,19 @@ def test_hos_line_wired(tree):
     assert (tree / "integrate/hos_worker.py").is_file()
     assert 'LINES = (("", "model_server"), ("#scene", "scene_server"), ("#hos", "hos_server"))' in \
         (tree / "integrate/contract_glue.py").read_text()
+
+
+def test_usecases_patch_applies_once(tree):
+    i = tree / "integrate"
+    ev = (i / "v8code/pipeline/v8_events.py").read_text()
+    assert "self._hospital.role_fields(" in ev and "self._hospital.step(packet" in ev
+    worker = (i / "event_worker_shm.py").read_text()
+    for needle in ("hos_worker = _hw.HosWorker(", "hospital.reconfigure(v8.bindings, v8.zones)", "H[110] = int(until * 1e9)",
+                   'packet.analytics_state["pts"] = pts', "hos_worker.stop()", '"hos_crop_gone"]'):
+        assert needle in worker, needle
+    assert worker.count("hospital.reconfigure(v8.bindings, v8.zones)") == 2
+    assert '"fall_detected", "fall_recovered"' in (i / "v8code/pipeline/sentinel_v8_handoff.py").read_text()
+    assert (i / "hospital.py").is_file()
+    for f in ("v8code/pipeline/v8_events.py", "event_worker_shm.py", "v8code/pipeline/sentinel_v8_handoff.py",
+              "integrate9.py", "hospital.py", "hos_worker.py"):
+        compile((i / f).read_text(), f, "exec")

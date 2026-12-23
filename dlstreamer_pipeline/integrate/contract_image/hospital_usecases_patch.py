@@ -24,6 +24,77 @@ HOS_LINE = [(
     "for k in (c[\"name\"] + \"#scene\",) if k in ms_responses]",
     "for k in (c[\"name\"] + \"#scene\", c[\"name\"] + \"#hos\") if k in ms_responses]")]
 
+# Part 2 (v8_events.py): role on every event of a person inside a staff_classification area; Hospital.step after V8's
+# per-person rules on each evaluated frame (same people, same time, same frame id).
+RULES = [(
+    '"source_frame_id": frame_id, **fields}',
+    '"source_frame_id": frame_id, **fields,\n'
+    '                **(self._hospital.role_fields(fields.get("presence_id"))  # hospital_usecases_patch.py: role\n'
+    '                   if getattr(self, "_hospital", None) is not None and self._hospital.active and "presence_id" in fields\n'
+    '                   else {})}'), (
+    '        with self._measure("presence.loss_recovery"):\n',
+    '        if getattr(self, "_hospital", None) is not None and self._hospital.active:  # hospital_usecases_patch.py\n'
+    '            with self._measure("hospital.policy"):\n'
+    '                self._hospital.step(packet, [d for d in detections if d.class_name == "pedestrian"], now, frame_id)\n'
+    '        with self._measure("presence.loss_recovery"):\n')]
+
+# Part 3 (event_worker_shm.py): the camera's HosWorker on its "#hos" line, Hospital attached to her V8 pipeline,
+# live reconfigure, the current frame and its pts for evidence and crops, the motion-gate hold (header slot 110,
+# CLOCK_MONOTONIC ns, read by cmotion.c), worker counters in the camera's stats, worker stopped at the end.
+WORKER = [(
+    '"fire_frame_exact", "fire_frame_later", "ready_pid"]',
+    '"fire_frame_exact", "fire_frame_later", "ready_pid",\n'
+    '         "pose_req", "pose_skipped", "staff_req", "staff_skipped", "hos_dropped", "hos_stale", "hos_crop_gone"]'), (
+    '    last_main, last_fire, frame_count = int(H[0]), int(H[1]), 0  # CONTRACT: no replay of a previous camera\'s messages\n',
+    '    hospital = hos_worker = None  # hospital_usecases_patch.py: fall detection + staff classification (V9-hos)\n'
+    '    hos_frame = [None]\n'
+    '    HOS_STATS = {"pose_req": "pose_req", "pose_skipped": "pose_skipped", "staff_req": "staff_req",\n'
+    '                 "staff_skipped": "staff_skipped", "dropped": "hos_dropped", "stale": "hos_stale", "crop_gone": "hos_crop_gone"}\n'
+    '    if paths.get("hos_server") is not None:\n'
+    '        import hos_worker as _hw\n'
+    '        from hospital import Hospital\n'
+    '        hos_worker = _hw.HosWorker(name, _hw.remote_factory(name, *paths["hos_server"]), _hw.nv12_crop(request_crop))\n'
+    '        hos_worker.start()\n'
+    '\n'
+    '        def _hos_hold(until):  # motion gate stays active until this CLOCK_MONOTONIC time (cmotion.c)\n'
+    '            H[110] = int(until * 1e9)\n'
+    '        hospital = Hospital(v8, hos_worker, lambda: hos_frame[0], _hos_hold)\n'
+    '        v8._hospital = hospital\n'
+    '        print(f"{time.strftime(\'%T\')} {name}: hospital use cases: fall {bool(hospital.fall_bindings)}, "\n'
+    '              f"staff {bool(hospital.staff_bindings)} (pose/staff via the #hos model-server line)", flush=True)\n'
+    '    last_main, last_fire, frame_count = int(H[0]), int(H[1]), 0  # CONTRACT: no replay of a previous camera\'s messages\n'), (
+    '                    v8.reconfigure(message[1])\n',
+    '                    v8.reconfigure(message[1])\n'
+    '                    if hospital is not None:  # hospital_usecases_patch.py\n'
+    '                        hospital.reconfigure(v8.bindings, v8.zones)\n'), (
+    '                    v8.reconfigure(config, authoritative=len(message) > 2)\n',
+    '                    v8.reconfigure(config, authoritative=len(message) > 2)\n'
+    '                    if hospital is not None:  # hospital_usecases_patch.py\n'
+    '                        hospital.reconfigure(v8.bindings, v8.zones)\n'), (
+    '                        v8.process(packet, faces)\n',
+    '                        if hospital is not None:  # hospital_usecases_patch.py: frame + pts for evidence and crops\n'
+    '                            packet.analytics_state["pts"] = pts\n'
+    '                            hos_frame[0] = packet.frame\n'
+    '                        v8.process(packet, faces)\n'
+    '                        hos_frame[0] = None\n'), (
+    '        _status.tick()\n',
+    '        if hos_worker is not None:  # hospital_usecases_patch.py\n'
+    '            for _k, _v in hos_worker.counters.items():\n'
+    '                if _k in HOS_STATS:\n'
+    '                    stats[s[HOS_STATS[_k]]] = _v\n'
+    '        _status.tick()\n'), (
+    '    if scene_worker is not None:\n        scene_worker.stop()\n',
+    '    if hos_worker is not None:  # hospital_usecases_patch.py\n        hos_worker.stop()\n'
+    '    if scene_worker is not None:\n        scene_worker.stop()\n')]
+
+# Part 4 (sentinel_v8_handoff.py): fall events are critical deliveries, as fire was.
+DELIVERY = [(
+    'CRITICAL_EVENTS = {"fire_smoke_suspected", "fire_smoke_cleared"}',
+    'CRITICAL_EVENTS = {"fire_smoke_suspected", "fire_smoke_cleared", "fall_detected", "fall_recovered"}  # hospital_usecases_patch.py')]
+
 if __name__ == "__main__":
     root = Path(sys.argv[1])
     patch(root / "integrate9.py", HOS_LINE)
+    patch(root / "v8code/pipeline/v8_events.py", RULES)
+    patch(root / "event_worker_shm.py", WORKER)
+    patch(root / "v8code/pipeline/sentinel_v8_handoff.py", DELIVERY)
