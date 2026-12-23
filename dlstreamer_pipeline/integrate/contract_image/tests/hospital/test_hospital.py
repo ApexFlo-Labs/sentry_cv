@@ -162,6 +162,9 @@ def test_candidate_frame_used_when_confirmation_frame_gone():
     rig.run(t, 6.0, {1: DOWN})
     (e, evidence, _), = [x for x in rig.p.persisted if x[0]["event_type"] == "fall_detected"]
     assert e["evidence_status"] == "attached" and len(evidence) == 1
+    meta = evidence[0][0]  # final review I9: the copy keeps its own frame id and capture time (not the confirmation's)
+    assert meta["source_frame_id"] != e["source_frame_id"]
+    assert meta["captured_at"] < e["observed_at"]
 
 
 def test_recovery_only_after_accepted_detection():

@@ -178,7 +178,8 @@ class Hospital:
             if candidate and subject not in self.cand_frame:
                 frame = self.frame_fn()
                 if frame is not None and getattr(frame, "size", 0):
-                    self.cand_frame[subject] = frame.copy()  # evidence if the confirmation frame is gone (8.3)
+                    # evidence if the confirmation frame is gone (8.3), with its OWN frame id and capture time
+                    self.cand_frame[subject] = (frame.copy(), frame_id, now)
             elif not candidate:
                 self.cand_frame.pop(subject, None)
             self.lost.pop(subject, None)
@@ -246,10 +247,10 @@ class Hospital:
     def _evidence(self, event, frame_id, now, subject):
         """The full frame of this observation; if the engine no longer holds it (lazy pixels mark it _pixels_gone),
         the frame copied when the person became a candidate; else an explicit "unavailable" (design 8.3)."""
-        for frame in (self.frame_fn(), self.cand_frame.get(subject)):
+        for frame, fid, taken in ((self.frame_fn(), frame_id, now), self.cand_frame.get(subject, (None, None, None))):
             if frame is None or not getattr(frame, "size", 0):
                 continue
-            evidence = self.p._evidence(event, frame_id, frame, "frame", None, frame.shape, now)
+            evidence = self.p._evidence(event, fid, frame, "frame", None, frame.shape, taken)
             if evidence[0].get("_pixels_gone"):
                 continue
             event["evidence_ids"] = [evidence[0]["evidence_id"]]
