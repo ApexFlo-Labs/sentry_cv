@@ -185,7 +185,7 @@ def test_clips_follow_activity_scene_action_and_long_gap():
 
 @pytest.mark.parametrize("case", ["clip", "future_tail", "short_clip", "rejected", "zone_shared_clip", "rounded_tail"])
 def test_scene_wire_media_timestamps_and_persist_fallback(monkeypatch, case):
-    schemas = Path(__file__).resolve().parents[2] / "runtime/image_schema_v9"
+    schemas = Path(__file__).resolve().parents[2] / "runtime/image_schema_v9_hos"
     monkeypatch.syspath_prepend(str(schemas))
     from contract_tools import utc as parse_utc, validate_window
     from pipeline.v8_events import V8EventPipeline, utc

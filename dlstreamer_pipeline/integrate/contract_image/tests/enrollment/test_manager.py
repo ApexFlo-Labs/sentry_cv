@@ -166,7 +166,7 @@ class Rig:
             if enroll and cam in enroll:
                 item["enrollment"] = enroll[cam]
             cams.append(item)
-        return {"contract": "sentry-v9", "schema_version": "9.0", "edge_id": "edge-1", "deployment_id": "edge-1",
+        return {"contract": "sentry-v9-hos", "schema_version": "9.0", "edge_id": "edge-1", "deployment_id": "edge-1",
                 "revision": revision, "cameras": cams}
 
     def apply(self, revision, enroll=None):

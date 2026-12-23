@@ -23,7 +23,7 @@ from enrollment.slots import Candidate
 from enrollment_handoff import EnrollmentHandoffServer
 
 CI = Path(__file__).resolve().parents[2]
-SCHEMAS = CI / "runtime/image_schema_v9"
+SCHEMAS = CI / "runtime/image_schema_v9_hos"
 sys.path.insert(0, str(CI / "../v8code"))
 sys.path.insert(0, str(CI / "runtime"))
 from pipeline.sentinel_v8_handoff import V8HandoffScheduler  # noqa: E402
@@ -77,7 +77,7 @@ def test_v9_enrollment_and_window_inputs_keep_their_fields(enrollment, tmp_path)
     source_schema = validator.schema["$defs"]["camera"]["properties"]["source"]
     source_schema["pattern"] = r"^file:/.*\.url$"
     desired = validator.load(target)
-    assert desired.contract == "sentry-v9"
+    assert desired.contract == "sentry-v9-hos"
     assert desired.cameras[0].enrollment == camera["enrollment"]
     resolved = next(b for b in desired.cameras[0].config["v8"]["bindings"] if b["app"] == "scene_windows")
     assert resolved["scene_windows"] == {"window_seconds": 4,

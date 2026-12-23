@@ -19,7 +19,7 @@ from pathlib import Path
 
 IMAGE, BASE, FIXTURE, OUT = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
 REPO, HERE = Path.home() / "Documents/sentry_cv", Path(__file__).resolve().parent
-SCHEMAS = HERE.parent / "runtime/image_schema_v9"  # the image's own V9 contract (2026-12-17; was runtime/image_schema = V8)
+SCHEMAS = HERE.parent / "runtime/image_schema_v9_hos"  # the image's own V9 contract (2026-12-17; was runtime/image_schema = V8)
 MTX = Path.home() / "rtsp-fallback/mediamtx"
 PORT, NAME = 18495, "dlsint-camera-types"
 RTSP, RTSPS, HTTP, TCP, HTTPS = 18655, 18656, 19851, 19852, 19853

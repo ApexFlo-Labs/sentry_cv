@@ -1,0 +1,720 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sentry:cv:desired-state:9.0:draft",
+  "title": "Sentry V9 Management desired state",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "schema_version",
+    "edge_id",
+    "deployment_id",
+    "revision",
+    "cameras"
+  ],
+  "properties": {
+    "contract": {
+      "const": "sentry-v9-hos"
+    },
+    "schema_version": {
+      "const": "9.0"
+    },
+    "edge_id": {
+      "$ref": "#/$defs/id"
+    },
+    "deployment_id": {
+      "$ref": "#/$defs/id"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "cameras": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "items": {
+        "$ref": "#/$defs/camera"
+      },
+      "contains": {
+        "required": [
+          "enrollment"
+        ]
+      },
+      "minContains": 0,
+      "maxContains": 1
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "point": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "polygon": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "poly"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "poly": {
+          "type": "array",
+          "minItems": 3,
+          "items": {
+            "$ref": "#/$defs/point"
+          }
+        }
+      }
+    },
+    "line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "a",
+        "b",
+        "direction_mapping"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "a": {
+          "$ref": "#/$defs/point"
+        },
+        "b": {
+          "$ref": "#/$defs/point"
+        },
+        "direction_mapping": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "left_to_right",
+            "right_to_left"
+          ],
+          "properties": {
+            "left_to_right": {
+              "enum": [
+                "in",
+                "out",
+                "none"
+              ]
+            },
+            "right_to_left": {
+              "enum": [
+                "in",
+                "out",
+                "none"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "app": {
+      "enum": [
+        "vehicle_counting",
+        "vehicle_entry_exit_counts",
+        "vehicle_presence",
+        "anpr",
+        "people_counting",
+        "people_entry_exit_counts",
+        "person_presence",
+        "line_crossing",
+        "person_identity",
+        "fall_detection",
+        "staff_classification",
+        "scene_search",
+        "scene_windows"
+      ]
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "use_case_id",
+        "app",
+        "scope",
+        "geometry_ids",
+        "object_types"
+      ],
+      "properties": {
+        "use_case_id": {
+          "$ref": "#/$defs/id"
+        },
+        "app": {
+          "$ref": "#/$defs/app"
+        },
+        "scope": {
+          "enum": [
+            "full_frame",
+            "geometry"
+          ]
+        },
+        "geometry_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "bed_geometry_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "object_types": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "person",
+              "vehicle"
+            ]
+          }
+        },
+        "embedding_profile_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "adaface-ir101-v18.1",
+              "adaface-ir101-int8-v1",
+              "transreid-ssl-v18.1",
+              "siglip2-base-v1",
+              "gaitbase-v18.1"
+            ]
+          }
+        },
+        "scene_trigger_use_case_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "sample_interval_seconds": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 60,
+          "default": 2
+        },
+        "scene_windows": {
+          "$ref": "#/$defs/sceneWindows"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "full_frame"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "properties": {
+              "geometry_ids": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "geometry"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "properties": {
+              "geometry_ids": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "enum": [
+                  "vehicle_entry_exit_counts",
+                  "people_entry_exit_counts",
+                  "line_crossing"
+                ]
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "then": {
+            "properties": {
+              "scope": {
+                "const": "geometry"
+              },
+              "object_types": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "enum": [
+                  "vehicle_counting",
+                  "vehicle_entry_exit_counts",
+                  "vehicle_presence",
+                  "anpr"
+                ]
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "then": {
+            "properties": {
+              "object_types": {
+                "const": [
+                  "vehicle"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "enum": [
+                  "people_counting",
+                  "people_entry_exit_counts",
+                  "person_presence",
+                  "person_identity"
+                ]
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "then": {
+            "properties": {
+              "object_types": {
+                "const": [
+                  "person"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "const": "scene_search"
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "then": {
+            "properties": {
+              "object_types": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "const": "scene_search"
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "then": {
+            "required": [
+              "embedding_profile_ids",
+              "sample_interval_seconds"
+            ],
+            "properties": {
+              "embedding_profile_ids": {
+                "const": [
+                  "siglip2-base-v1"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "scene_trigger_use_case_ids": false,
+              "sample_interval_seconds": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "const": "person_identity"
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "then": {
+            "required": [
+              "embedding_profile_ids"
+            ],
+            "properties": {
+              "embedding_profile_ids": {
+                "minItems": 1,
+                "contains": {
+                  "enum": [
+                    "adaface-ir101-v18.1",
+                    "adaface-ir101-int8-v1",
+                    "transreid-ssl-v18.1",
+                    "gaitbase-v18.1"
+                  ]
+                },
+                "items": {
+                  "enum": [
+                    "adaface-ir101-v18.1",
+                    "adaface-ir101-int8-v1",
+                    "transreid-ssl-v18.1",
+                    "gaitbase-v18.1",
+                    "siglip2-base-v1"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "enum": [
+                  "vehicle_presence",
+                  "person_presence"
+                ]
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "then": {
+            "properties": {
+              "embedding_profile_ids": {
+                "const": [
+                  "siglip2-base-v1"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "enum": [
+                  "vehicle_counting",
+                  "vehicle_entry_exit_counts",
+                  "anpr",
+                  "people_counting",
+                  "people_entry_exit_counts",
+                  "line_crossing",
+                  "fall_detection",
+                  "staff_classification"
+                ]
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "then": {
+            "properties": {
+              "embedding_profile_ids": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "const": "scene_windows"
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "then": {
+            "required": [
+              "embedding_profile_ids"
+            ],
+            "properties": {
+              "object_types": {
+                "maxItems": 0
+              },
+              "embedding_profile_ids": {
+                "const": [
+                  "siglip2-base-v1"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "scene_windows": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "enum": [
+                  "fall_detection",
+                  "staff_classification"
+                ]
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "then": {
+            "properties": {
+              "object_types": {
+                "const": [
+                  "person"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "app": {
+                "const": "fall_detection"
+              }
+            },
+            "required": [
+              "app"
+            ]
+          },
+          "else": {
+            "properties": {
+              "bed_geometry_ids": false
+            }
+          }
+        }
+      ]
+    },
+    "camera": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "camera_id",
+        "source",
+        "bindings"
+      ],
+      "properties": {
+        "camera_id": {
+          "$ref": "#/$defs/id"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^file:/run/secrets/sentinel/cameras/[A-Za-z0-9._-]+\\.url$"
+        },
+        "fps": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "default": 8
+        },
+        "geometry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "zones": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/polygon"
+              }
+            },
+            "counting_lines": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/line"
+              }
+            }
+          }
+        },
+        "bindings": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/binding"
+          }
+        },
+        "enrollment": {
+          "$ref": "#/$defs/enrollment"
+        }
+      }
+    },
+    "sceneWindows": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "properties": {
+        "window_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 4,
+          "default": 4
+        },
+        "start_interval_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "description": "Optional spacing between analysis candidates. Omit for back-to-back candidates. Candidate spacing does not schedule event delivery."
+        },
+        "semantic_samples_per_window": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "default": 4
+        },
+        "action_enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "warehouse_regions": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "zone_id",
+              "kind"
+            ],
+            "properties": {
+              "zone_id": {
+                "$ref": "#/$defs/id"
+              },
+              "kind": {
+                "enum": [
+                  "shutter",
+                  "dock"
+                ]
+              },
+              "minimum_similarity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "minimum_margin": {
+                "type": "number",
+                "minimum": 0.001,
+                "maximum": 1
+              },
+              "confirmation_windows": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 10
+              },
+              "freshness_seconds": {
+                "type": "integer",
+                "minimum": 30,
+                "maximum": 1800
+              },
+              "direction_validated": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "enrollment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "expires_at"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        }
+      }
+    }
+  }
+}

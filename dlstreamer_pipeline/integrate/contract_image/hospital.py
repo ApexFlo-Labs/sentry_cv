@@ -264,7 +264,7 @@ class Hospital:
                                       zone_id=self._zone_id(binding, point), fall_type=e.fall_type,
                                       severity=e.severity, bed_context=e.bed_context,
                                       down_started_at=utc(e.down_started_at),
-                                      box_normalized=bbox_normalized(e.box, width, height))
+                                      bbox_normalized=bbox_normalized(e.box, width, height))
                 if self.p._persist(event, self._evidence(event, frame_id, now, e.subject)):
                     self.accepted.add(e.episode_id)
             elif e.kind == "fall_recovered":

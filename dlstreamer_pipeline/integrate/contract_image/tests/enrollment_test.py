@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SCHEMAS = HERE.parent / "runtime/image_schema_v9"
+SCHEMAS = HERE.parent / "runtime/image_schema_v9_hos"
 REPLAY = Path.home() / "Documents/sentry_cv/scripts/isolated_validation/reconnecting_replay.py"
 
 

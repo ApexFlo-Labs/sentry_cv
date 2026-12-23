@@ -10,13 +10,13 @@ import jsonschema
 
 from face_profile import FACE_PROFILES
 
-CONTRACT = "sentry-v9"
+CONTRACT = "sentry-v9-hos"  # V9-hos (hospital): V9 without fire/smoke, with fall detection + staff classification
 SCHEMA_VERSION = "9.0"
 SOLUTION_PACK = "sentinel-cv-runtime"
 MAX_CAMERAS = 50
 DEFAULT_CAMERA_FPS = 8.0
 STREAM_SCHEMES = ("rtsp://", "rtsps://", "http://", "https://", "tcp://")
-SCHEMA_PATH = Path(__file__).resolve().parent.parent / "image_schema_v9" / "desired-state.schema.json"
+SCHEMA_PATH = Path(__file__).resolve().parent.parent / "image_schema_v9_hos" / "desired-state.schema.json"
 LINE_APPS = {"vehicle_entry_exit_counts", "people_entry_exit_counts", "line_crossing"}
 PRESENCE_APPS = {"vehicle_presence", "person_presence"}
 
@@ -120,6 +120,8 @@ class DesiredStateValidator:
                 expected = lines if binding["app"] in LINE_APPS else zones
                 if binding["scope"] == "geometry" and any(item not in expected for item in ids):
                     raise ValueError(f"{use_case_id} references missing or incompatible geometry")
+                if any(item not in zones for item in binding.get("bed_geometry_ids") or []):  # V9-hos: beds are zones
+                    raise ValueError(f"{use_case_id} bed_geometry_ids must name zones of camera {camera_id}")
                 if binding["app"] == "scene_search":
                     for trigger_id in binding.get("scene_trigger_use_case_ids") or []:
                         if trigger_id == use_case_id or trigger_id not in local_bindings:
@@ -141,8 +143,6 @@ class DesiredStateValidator:
         apps = {"v8_events"}
         if any(binding["app"] == "anpr" for binding in bindings):
             apps.add("plate_detection")
-        if any(binding["app"] == "fire_smoke" for binding in bindings):
-            apps.add("fire_smoke_detection")
         profiles = {profile for binding in bindings for profile in binding.get("embedding_profile_ids") or []}
         if FACE_PROFILES & profiles:
             apps.add("face_recognition")

@@ -220,7 +220,7 @@ def test_every_guidance_validates_against_live_schema():
     import pathlib
     import jsonschema
     schema = json.loads((pathlib.Path(__file__).resolve().parents[2]
-                         / "runtime/image_schema_v9/enrollment-live.schema.json").read_text())
+                         / "runtime/image_schema_v9_hos/enrollment-live.schema.json").read_text())
     values = ["no_face", "multiple_faces", "too_far", "too_close", "blurry", "tilted",
               "not_a_clear_face", "relocked", "turn_more", "turn_less", "hold_still", "ok"]
     s, _ = mk()

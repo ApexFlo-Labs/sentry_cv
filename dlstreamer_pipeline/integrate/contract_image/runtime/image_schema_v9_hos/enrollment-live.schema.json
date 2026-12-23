@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sentry:cv:enrollment-live:9.0",
+  "title": "Sentry V9 face enrollment live messages",
+  "description": "Edge to management: enrollment_preview, enrollment_status, enrollment_candidate, enrollment_command_result. Management to edge: approve, reject, finish, cancel. Relayed over the WebSocket routes in FACE_ENROLLMENT.md. Preview and candidate bytes are memory-only.",
+  "oneOf": [
+    {"$ref": "#/$defs/enrollment_preview"}, {"$ref": "#/$defs/enrollment_status"},
+    {"$ref": "#/$defs/enrollment_candidate"}, {"$ref": "#/$defs/enrollment_command_result"},
+    {"$ref": "#/$defs/approve"}, {"$ref": "#/$defs/reject"},
+    {"$ref": "#/$defs/finish"}, {"$ref": "#/$defs/cancel"}
+  ],
+  "$defs": {
+    "uuid": {"type": "string", "format": "uuid"},
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "minLength": 1, "maxLength": 200},
+    "utc": {"type": "string", "format": "date-time", "pattern": "Z$"},
+    "seq": {"type": "integer", "minimum": 0},
+    "base64": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9+/_-]+={0,2}$"},
+    "slot": {"enum": ["front", "left_30", "right_30", "left_60", "right_60", "up", "down"]},
+    "bbox": {"type": "object", "additionalProperties": false, "required": ["x1", "y1", "x2", "y2"], "properties": {"x1": {"type": "number", "minimum": 0, "maximum": 1}, "y1": {"type": "number", "minimum": 0, "maximum": 1}, "x2": {"type": "number", "minimum": 0, "maximum": 1}, "y2": {"type": "number", "minimum": 0, "maximum": 1}}},
+    "quality": {"type": "object", "additionalProperties": false, "required": ["score", "mirror_cos", "detector_confidence", "sharpness", "ada_norm"], "properties": {"score": {"type": "number", "minimum": 0, "maximum": 1}, "mirror_cos": {"type": "number", "minimum": -1, "maximum": 1}, "detector_confidence": {"type": "number", "minimum": 0, "maximum": 1}, "sharpness": {"type": "number", "minimum": 0}, "ada_norm": {"type": "number", "minimum": 0}}},
+    "enrollment_preview": {"type": "object", "additionalProperties": false, "required": ["type", "session_id", "camera_id", "seq", "captured_at", "jpeg"], "properties": {
+      "type": {"const": "enrollment_preview"}, "session_id": {"$ref": "#/$defs/uuid"}, "camera_id": {"$ref": "#/$defs/id"},
+      "seq": {"$ref": "#/$defs/seq"}, "captured_at": {"$ref": "#/$defs/utc"}, "jpeg": {"$ref": "#/$defs/base64"}}},
+    "enrollment_status": {"type": "object", "additionalProperties": false, "required": ["type", "session_id", "camera_id", "seq", "state", "guidance", "face_box", "slots"], "properties": {
+      "type": {"const": "enrollment_status"}, "session_id": {"$ref": "#/$defs/uuid"}, "camera_id": {"$ref": "#/$defs/id"},
+      "seq": {"$ref": "#/$defs/seq"},
+      "state": {"enum": ["starting", "capturing", "finishing", "done", "cancelled", "expired", "failed"]},
+      "guidance": {"enum": ["no_face", "multiple_faces", "too_far", "too_close", "blurry", "tilted", "not_a_clear_face", "relocked", "turn_more", "turn_less", "hold_still", "ok"]},
+      "reason": {"type": "string", "minLength": 1, "maxLength": 200},
+      "face_box": {"oneOf": [{"$ref": "#/$defs/bbox"}, {"type": "null"}]},
+      "slots": {"type": "array", "minItems": 7, "maxItems": 7, "items": {"$ref": "#/$defs/slot_status"}}}},
+    "slot_status": {
+      "type": "object", "additionalProperties": false,
+      "required": ["slot", "capacity", "candidates"],
+      "properties": {
+        "slot": {"$ref": "#/$defs/slot"},
+        "capacity": {"type": "integer"},
+        "candidates": {
+          "type": "array", "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["candidate_id", "state"],
+            "properties": {"candidate_id": {"$ref": "#/$defs/uuid"}, "state": {"enum": ["offered", "approved"]}}
+          }
+        }
+      },
+      "if": {"properties": {"slot": {"const": "front"}}},
+      "then": {"properties": {"capacity": {"const": 3}, "candidates": {
+        "contains": {"properties": {"state": {"const": "approved"}}}, "minContains": 0, "maxContains": 3
+      }}},
+      "else": {"properties": {"capacity": {"const": 1}, "candidates": {
+        "contains": {"properties": {"state": {"const": "approved"}}}, "minContains": 0, "maxContains": 1
+      }}}
+    },
+    "enrollment_candidate": {"type": "object", "additionalProperties": false, "required": ["type", "session_id", "candidate_id", "slot", "captured_at", "source_frame_id", "crop_jpeg", "yaw", "pitch", "roll", "quality"], "properties": {
+      "type": {"const": "enrollment_candidate"}, "session_id": {"$ref": "#/$defs/uuid"}, "candidate_id": {"$ref": "#/$defs/uuid"},
+      "slot": {"$ref": "#/$defs/slot"}, "captured_at": {"$ref": "#/$defs/utc"},
+      "source_frame_id": {"$ref": "#/$defs/uuid"}, "crop_jpeg": {"$ref": "#/$defs/base64"},
+      "yaw": {"description": "Camera-view yaw in degrees.", "type": "number", "minimum": -180, "maximum": 180}, "pitch": {"type": "number", "minimum": -180, "maximum": 180}, "roll": {"type": "number", "minimum": -180, "maximum": 180},
+      "quality": {"$ref": "#/$defs/quality"}}},
+    "enrollment_command_result": {"type": "object", "additionalProperties": false, "required": ["type", "session_id", "command_id", "ok", "reason"], "properties": {
+      "type": {"const": "enrollment_command_result"}, "session_id": {"$ref": "#/$defs/uuid"}, "command_id": {"$ref": "#/$defs/id"},
+      "ok": {"type": "boolean"}, "reason": {"type": "string", "maxLength": 200}}},
+    "approve": {"type": "object", "additionalProperties": false, "required": ["type", "session_id", "command_id", "candidate_id"], "properties": {
+      "type": {"const": "approve"}, "session_id": {"$ref": "#/$defs/uuid"}, "command_id": {"$ref": "#/$defs/id"}, "candidate_id": {"$ref": "#/$defs/uuid"}}},
+    "reject": {"type": "object", "additionalProperties": false, "required": ["type", "session_id", "command_id", "candidate_id"], "properties": {
+      "type": {"const": "reject"}, "session_id": {"$ref": "#/$defs/uuid"}, "command_id": {"$ref": "#/$defs/id"}, "candidate_id": {"$ref": "#/$defs/uuid"}}},
+    "finish": {"type": "object", "additionalProperties": false, "required": ["type", "session_id", "command_id"], "properties": {
+      "type": {"const": "finish"}, "session_id": {"$ref": "#/$defs/uuid"}, "command_id": {"$ref": "#/$defs/id"}}},
+    "cancel": {"type": "object", "additionalProperties": false, "required": ["type", "session_id", "command_id"], "properties": {
+      "type": {"const": "cancel"}, "session_id": {"$ref": "#/$defs/uuid"}, "command_id": {"$ref": "#/$defs/id"}}}
+  }
+}

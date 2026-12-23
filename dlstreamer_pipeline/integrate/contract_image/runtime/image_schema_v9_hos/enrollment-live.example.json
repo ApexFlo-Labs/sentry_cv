@@ -1,0 +1,190 @@
+[
+  {
+    "type": "enrollment_status",
+    "session_id": "11111111-1111-4111-8111-111111111111",
+    "camera_id": "entrance-camera",
+    "seq": 9,
+    "state": "capturing",
+    "guidance": "ok",
+    "face_box": null,
+    "slots": [
+      {
+        "slot": "front",
+        "capacity": 3,
+        "candidates": [
+          {
+            "candidate_id": "10556240-b73c-5475-ab8e-8184e7bbca1a",
+            "state": "approved"
+          },
+          {
+            "candidate_id": "ea8692f5-2977-59b5-bc8e-078b15edeaf1",
+            "state": "approved"
+          },
+          {
+            "candidate_id": "b9b0ca5e-7afc-56dc-9d80-d58426fc4249",
+            "state": "approved"
+          }
+        ]
+      },
+      {
+        "slot": "left_30",
+        "capacity": 1,
+        "candidates": [
+          {
+            "candidate_id": "2ed8b3e0-adb3-5d3d-b610-a29c5f346b7f",
+            "state": "approved"
+          }
+        ]
+      },
+      {
+        "slot": "right_30",
+        "capacity": 1,
+        "candidates": [
+          {
+            "candidate_id": "3fa2ecf0-10aa-5bcd-bb0e-d7b39816355a",
+            "state": "approved"
+          }
+        ]
+      },
+      {
+        "slot": "left_60",
+        "capacity": 1,
+        "candidates": [
+          {
+            "candidate_id": "0adb889f-fcf2-5430-b7db-1a5c040353e4",
+            "state": "approved"
+          }
+        ]
+      },
+      {
+        "slot": "right_60",
+        "capacity": 1,
+        "candidates": []
+      },
+      {
+        "slot": "up",
+        "capacity": 1,
+        "candidates": []
+      },
+      {
+        "slot": "down",
+        "capacity": 1,
+        "candidates": []
+      }
+    ]
+  },
+  {
+    "type": "enrollment_candidate",
+    "session_id": "11111111-1111-4111-8111-111111111111",
+    "captured_at": "2026-12-11T10:00:00Z",
+    "source_frame_id": "133b5fc3-adcf-57cd-a25c-ccdd0d1e29e8",
+    "candidate_id": "10556240-b73c-5475-ab8e-8184e7bbca1a",
+    "slot": "front",
+    "yaw": 0,
+    "pitch": 0,
+    "roll": 0,
+    "quality": {
+      "score": 0.82,
+      "mirror_cos": 0.91,
+      "detector_confidence": 0.97,
+      "sharpness": 140,
+      "ada_norm": 22.5
+    },
+    "crop_jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAYABgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDi6KKK9Y88KKKKACiiigAooooA/9k="
+  },
+  {
+    "type": "enrollment_candidate",
+    "session_id": "11111111-1111-4111-8111-111111111111",
+    "captured_at": "2026-12-11T10:01:00Z",
+    "source_frame_id": "68d09800-d595-5eff-b1d8-2b92cff8a4ea",
+    "candidate_id": "ea8692f5-2977-59b5-bc8e-078b15edeaf1",
+    "slot": "front",
+    "yaw": 1,
+    "pitch": 0,
+    "roll": 0,
+    "quality": {
+      "score": 0.82,
+      "mirror_cos": 0.91,
+      "detector_confidence": 0.97,
+      "sharpness": 140,
+      "ada_norm": 22.5
+    },
+    "crop_jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAYABgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDjqKKK9Q5AooooAKKKKACiiigD/9k="
+  },
+  {
+    "type": "enrollment_candidate",
+    "session_id": "11111111-1111-4111-8111-111111111111",
+    "captured_at": "2026-12-11T10:02:00Z",
+    "source_frame_id": "7e0e6f48-1272-56a0-ad05-03e9b9042eec",
+    "candidate_id": "b9b0ca5e-7afc-56dc-9d80-d58426fc4249",
+    "slot": "front",
+    "yaw": -1,
+    "pitch": 0,
+    "roll": 0,
+    "quality": {
+      "score": 0.82,
+      "mirror_cos": 0.91,
+      "detector_confidence": 0.97,
+      "sharpness": 140,
+      "ada_norm": 22.5
+    },
+    "crop_jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAYABgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDkqKKK9MyCiiigAooooAKKKKAP/9k="
+  },
+  {
+    "type": "enrollment_candidate",
+    "session_id": "11111111-1111-4111-8111-111111111111",
+    "captured_at": "2026-12-11T10:03:00Z",
+    "source_frame_id": "fdd2258d-0704-5889-bb33-3e162c91d2cf",
+    "candidate_id": "2ed8b3e0-adb3-5d3d-b610-a29c5f346b7f",
+    "slot": "left_30",
+    "yaw": -30,
+    "pitch": 0,
+    "roll": 0,
+    "quality": {
+      "score": 0.82,
+      "mirror_cos": 0.91,
+      "detector_confidence": 0.97,
+      "sharpness": 140,
+      "ada_norm": 22.5
+    },
+    "crop_jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAYABgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDlaKKK9EAooooAKKKKACiiigD/2Q=="
+  },
+  {
+    "type": "enrollment_candidate",
+    "session_id": "11111111-1111-4111-8111-111111111111",
+    "captured_at": "2026-12-11T10:04:00Z",
+    "source_frame_id": "deaf7e0d-40db-502b-96c2-023cd544dd96",
+    "candidate_id": "3fa2ecf0-10aa-5bcd-bb0e-d7b39816355a",
+    "slot": "right_30",
+    "yaw": 30,
+    "pitch": 0,
+    "roll": 0,
+    "quality": {
+      "score": 0.82,
+      "mirror_cos": 0.91,
+      "detector_confidence": 0.97,
+      "sharpness": 140,
+      "ada_norm": 22.5
+    },
+    "crop_jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAYABgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDmaKKK7zUKKKKACiiigAooooA//9k="
+  },
+  {
+    "type": "enrollment_candidate",
+    "session_id": "11111111-1111-4111-8111-111111111111",
+    "captured_at": "2026-12-11T10:05:00Z",
+    "source_frame_id": "bafe6bad-992d-54bf-82af-0387211555d8",
+    "candidate_id": "0adb889f-fcf2-5430-b7db-1a5c040353e4",
+    "slot": "left_60",
+    "yaw": -60,
+    "pitch": 0,
+    "roll": 0,
+    "quality": {
+      "score": 0.82,
+      "mirror_cos": 0.91,
+      "detector_confidence": 0.97,
+      "sharpness": 140,
+      "ada_norm": 22.5
+    },
+    "crop_jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAYABgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDnaKKK7TrCiiigAooooAKKKKAP/9k="
+  }
+]

@@ -90,8 +90,8 @@ done
 echo "left out of the image: $(echo $UNUSED | wc -w) unused files"
 mkdir -p "$C/dls/worker-root/services/worker" "$C/dls/runtime"
 cp "$B/worker_root/services/worker/stream_fleet_openvino.py" "$C/dls/worker-root/services/worker/"
-cp -r "$B/runtime/traffic_pilot_runtime" "$B/runtime/image_schema_v9" "$B/dls_entrypoint.py" "$C/dls/runtime/"
-ln -s image_schema_v9 "$C/dls/runtime/image_schema"
+cp -r "$B/runtime/traffic_pilot_runtime" "$B/runtime/image_schema_v9_hos" "$B/dls_entrypoint.py" "$C/dls/runtime/"  # V9-hos contract
+ln -s image_schema_v9_hos "$C/dls/runtime/image_schema"
 cp "$B/enrollment_manager.py" "$B/enrollment_handoff.py" "$B/face_gate.py" "$B/face_profile.py" "$C/dls/runtime/"
 mkdir -p "$C/dls/runtime/enrollment"
 cp "$B"/enrollment/*.py "$C/dls/runtime/enrollment/"

@@ -137,7 +137,7 @@ def test_fall_event_fields_and_full_frame_evidence():
     assert len(evs) == 1
     e, evidence = evs[0]
     for key in ("fall_episode_id", "presence_id", "track_id", "use_case_id", "zone_id", "fall_type", "severity",
-                "bed_context", "down_started_at", "box_normalized", "evidence_status"):
+                "bed_context", "down_started_at", "bbox_normalized", "evidence_status"):
         assert key in e, key
     assert e["presence_id"] == "p1" and e["track_id"] == "1" and e["use_case_id"] == "fall-1"
     assert e["observed_at"] == utc(5.0) and e["down_started_at"] == utc(2.0)

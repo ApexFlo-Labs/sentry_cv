@@ -1,6 +1,7 @@
 """Hospital patches applied to her engine by build.sh (steps 1-2 only, no image)."""
 import hashlib
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -72,3 +73,13 @@ def test_fire_model_gone(tree):
     assert not list(tree.rglob("smoke_fire*"))  # no fire model or model-proc anywhere in the image tree
     crit = (tree / "integrate/v8code/pipeline/sentinel_v8_handoff.py").read_text()
     assert 'CRITICAL_EVENTS = {"fall_detected", "fall_recovered"}' in crit
+
+
+CI = Path(__file__).resolve().parents[2]
+
+
+def test_build_ships_hospital_contract():
+    """V9-hos: the image carries the sentry-v9-hos contract; image_schema points at it."""
+    build = (CI / "build.sh").read_text()
+    assert '"$B/runtime/image_schema_v9_hos"' in build and "ln -s image_schema_v9_hos" in build
+    assert '"$B/runtime/image_schema_v9" ' not in build

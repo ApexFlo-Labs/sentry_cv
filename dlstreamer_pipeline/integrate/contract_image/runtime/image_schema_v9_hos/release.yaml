@@ -1,0 +1,37 @@
+contract: sentry-v9-hos
+schema_version: '9.0'
+wire_schema_version: '9.0'
+multi_box_delivery_contract: '9.0'
+delivery_agent_protocol: '9.0'
+status: specified-runtime-migration-pending
+cv_image: null
+cv_digest: null
+delivery_agent_image: null
+delivery_agent_digest: null
+architecture: amd64
+hardware_profile: intel-285h
+capabilities:
+  hardware_profile: intel-285h
+  wire_schema_version: '9.0'
+  multi_box_delivery: '9.0'
+  delivery_agent_protocol: '9.0'
+  face_enrollment: '1.0'
+changes:
+- all_contract_wire_multi_box_and_handoff_versions_9.0
+- deployment_controlled_scene_windows_separate_from_scene_search
+- optional_scene_duration_defaults_to_4_seconds_and_motion_selects_observations
+- 4_GB_or_2_day_routine_video_retention
+- durable_acceptance_time_edge_outbox_expiration
+- face_enrollment_1.0_source_schema_extension
+- hospital_variant_v9_hos_fire_smoke_removed
+- fall_detection_and_staff_classification_apps
+- fall_detected_and_fall_recovered_outputs
+- optional_role_on_person_observations
+verification:
+  static_contract: passed
+  cv_container_smoke: pending
+  delivery_agent_smoke: pending
+  intel_hardware_and_live_camera: pending
+  multi_deployment_one_box: pending
+source_image: ghcr.io/apexflo-labs/sentinel-cv-dls-integrate:v1-2026-12-03-553daab
+source_digest: sha256:5f4caccb1cc623b3cbdec76a296ef6b20ab8172d909d8ccacd627db62ff5914e

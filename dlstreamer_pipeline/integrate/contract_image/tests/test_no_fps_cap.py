@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """No aggregate FPS cap (user decision 2026-12-17): desired states above 64 fps in total are accepted as asked.
-Builds V9 desired states from the contract example (runtime/image_schema_v9/desired-state.example.json) with N cameras
+Builds V9 desired states from the contract example (runtime/image_schema_v9_hos/desired-state.example.json) with N cameras
 at F fps and loads them through the runtime's DesiredStateValidator. Usage: python3 tests/test_no_fps_cap.py"""
 import copy
 import json
@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE))  # face_profile.py (the image copies it into runti
 sys.path.insert(0, str(HERE / "runtime" / "traffic_pilot_runtime"))
 from traffic_pilot_runtime.desired_state import DesiredStateValidator  # noqa: E402
 
-EXAMPLE = json.loads((HERE / "runtime/image_schema_v9/desired-state.example.json").read_text())
+EXAMPLE = json.loads((HERE / "runtime/image_schema_v9_hos/desired-state.example.json").read_text())
 
 
 def state(n, fps):

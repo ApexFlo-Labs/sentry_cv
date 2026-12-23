@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sentry:cv:delivery-agent-package:9.0",
+  "title": "Sentry V9 CV-to-delivery-agent package manifest",
+  "description": "Relational rules are normative: part_name values are unique; multipart has exactly those parts; every child belongs to observation; evidence IDs are listed by observation; embeddings reference package evidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol_version", "package_id", "deployment_id", "observation", "evidence", "embeddings"],
+  "properties": {
+    "protocol_version": {"const": "9.0"},
+    "package_id": {"type": "string", "format": "uuid"},
+    "deployment_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,200}$"},
+    "observation": {"$ref": "observation.schema.json"},
+    "evidence": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["metadata", "part_name"],
+        "properties": {
+          "metadata": {"$ref": "evidence.schema.json"},
+          "part_name": {"type": "string", "pattern": "^evidence_[0-9]{1,2}$"}
+        }
+      }
+    },
+    "embeddings": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {"$ref": "embedding.schema.json"}
+    }
+  },
+  "if": {"properties": {"observation": {
+    "properties": {"event_type": {"const": "face_enrollment"}}, "required": ["event_type"]
+  }}, "required": ["observation"]},
+  "then": {"properties": {
+    "evidence": {"minItems": 6, "maxItems": 9, "items": {"properties": {
+      "metadata": {"required": ["candidate_id"]}
+    }}},
+    "embeddings": {"minItems": 6, "maxItems": 9, "items": {"required": ["enrollment_session_id"]}}
+  }},
+  "else": {"properties": {
+    "evidence": {"items": {"properties": {"metadata": {"properties": {"candidate_id": false}}}}},
+    "embeddings": {"items": {"properties": {"enrollment_session_id": false}}}
+  }},
+  "x-sentry-relational-constraints": [
+    "unique_evidence_part_names",
+    "multipart_parts_exactly_match_manifest",
+    "evidence_size_and_sha256_match_bytes",
+    "every_child_observation_id_matches_observation",
+    "every_evidence_id_is_listed_by_observation",
+    "every_embedding_references_package_evidence",
+    "face_enrollment_matches_camera_deployment_and_session",
+    "face_enrollment_has_distinct_approved_candidates_frames_and_jpeg_hashes",
+    "face_enrollment_crop_counts_filled_slots_and_child_ids_match",
+    "face_enrollment_embeddings_match_evidence_one_to_one_by_id_frame_and_capture_time"
+  ]
+}
