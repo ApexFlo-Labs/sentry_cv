@@ -57,3 +57,7 @@ def test_usecases_patch_applies_once(tree):
     for f in ("v8code/pipeline/v8_events.py", "event_worker_shm.py", "v8code/pipeline/sentinel_v8_handoff.py",
               "integrate9.py", "hospital.py", "hos_worker.py"):
         compile((i / f).read_text(), f, "exec")
+
+
+def test_motion_hold_wired(tree):
+    assert (tree / "integrate/integrate9.py").read_text().count("motion_gate.set_hold(c)") == 2

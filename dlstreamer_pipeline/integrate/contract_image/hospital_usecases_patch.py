@@ -92,9 +92,16 @@ DELIVERY = [(
     'CRITICAL_EVENTS = {"fire_smoke_suspected", "fire_smoke_cleared"}',
     'CRITICAL_EVENTS = {"fire_smoke_suspected", "fire_smoke_cleared", "fall_detected", "fall_recovered"}  # hospital_usecases_patch.py')]
 
+# Part 5 (integrate9.py): the motion gate gets the camera's hold slot as soon as the shared header exists (at start
+# and for a branch built live; a reused idle branch keeps its header and its pointer).
+HOLD = [(
+    '        c["hdr"][:] = 0\n',
+    '        c["hdr"][:] = 0\n'
+    '        motion_gate.set_hold(c)  # hospital_usecases_patch.py: H[110] keeps a fall camera\'s gate active\n', 2)]
+
 if __name__ == "__main__":
     root = Path(sys.argv[1])
-    patch(root / "integrate9.py", HOS_LINE)
+    patch(root / "integrate9.py", HOS_LINE + HOLD)
     patch(root / "v8code/pipeline/v8_events.py", RULES)
     patch(root / "event_worker_shm.py", WORKER)
     patch(root / "v8code/pipeline/sentinel_v8_handoff.py", DELIVERY)

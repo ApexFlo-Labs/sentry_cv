@@ -22,6 +22,7 @@ typedef struct {
     int tracking, miss, hist[MG_WIN], hn, hpos, lock, fire_hit;
     double last_sweep, fire_at;
     volatile int *fire_on;  /* the camera's use-case fire switch (NULL: fire always runs) */
+    volatile long long *hold_ns;  /* V9-hos: active until this CLOCK_MONOTONIC ns (event process; NULL: no hold) */
     long passed, quiet, motion, sweeps, fire_hits, det_hits;
     long motion_runs;  /* frames that went through gvamotiondetect (side branch; only while quiet) */
 } MGate;
@@ -29,6 +30,11 @@ typedef struct {
 static double mg_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 static inline void mg_lock(MGate *g) { while (__atomic_exchange_n(&g->lock, 1, __ATOMIC_ACQUIRE)) ; }
 static inline void mg_unlock(MGate *g) { __atomic_store_n(&g->lock, 0, __ATOMIC_RELEASE); }
+/* V9-hos: a fall camera's event process holds the gate active while a person is watched or a fall may be under way,
+   as a recent fire box does: frames keep reaching the detector so the fall rules never miss them (design 8.1). */
+static inline int mg_held(MGate *g, double now) {
+    return g->hold_ns && (double)__atomic_load_n(g->hold_ns, __ATOMIC_RELAXED) >= now * 1e9;
+}
 
 /* boxes on the buffer: want != 0 -> count boxes labelled `label`; want == 0 -> count boxes NOT labelled `label` */
 static int mg_count(void *buffer, const char *label, int want) {
@@ -91,6 +97,7 @@ static int mg_gate_probe(void *pad, ProbeInfo *info, void *data) {
     int pass = 1;
     mg_lock(g);
     if (g->last_sweep < 0) g->last_sweep = now;
+    if (!g->tracking && mg_held(g, now)) { g->tracking = 1; g->miss = 0; }  /* V9-hos hold: active at once */
     if (!g->tracking) {
         if (now - g->last_sweep >= MG_SWEEP_S) { g->last_sweep = now; g->sweeps++; }
         else pass = 0;
@@ -110,7 +117,7 @@ static int mg_det_probe(void *pad, ProbeInfo *info, void *data) {
     g->det_hits += hit;
     int fire_off = g->fire_on && !__atomic_load_n(g->fire_on, __ATOMIC_RELAXED);
     int fire_recent = !fire_off && now - g->fire_at <= 1.0;
-    mg_observe_models(g, hit, fire_recent && g->fire_hit, fire_off || fire_recent);  /* fire off: nothing to wait for */
+    mg_observe_models(g, hit || mg_held(g, now), fire_recent && g->fire_hit, fire_off || fire_recent);  /* fire off: nothing to wait for */
     mg_unlock(g);
     return PROBE_OK;
 }
@@ -140,6 +147,10 @@ void cmotion_attach(void *g, void *gate_pad, void *det_pad, void *fire_pad, void
 void cmotion_set_fire(void *gp, volatile int *fire_on) {
     MGate *g = gp;
     mg_lock(g); g->fire_on = fire_on; mg_unlock(g);
+}
+void cmotion_set_hold(void *gp, volatile long long *hold_ns) {  /* V9-hos */
+    MGate *g = gp;
+    mg_lock(g); g->hold_ns = hold_ns; mg_unlock(g);
 }
 void cmotion_reset(void *gp) {  /* a reused idle branch gets a new camera: start active, empty history */
     MGate *g = gp;

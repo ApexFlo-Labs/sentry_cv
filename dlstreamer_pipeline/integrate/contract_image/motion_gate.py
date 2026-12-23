@@ -90,3 +90,17 @@ def summary(cams):
 
 def quiet_total(cams):
     return sum(stats(c)["quiet"] for c in cams if c.get("motion") is not None)
+
+
+HOLD_SLOT = 110  # V9-hos: int64 slot of the camera's shared header (event_worker_shm H[110]) - hold-until, monotonic ns
+
+
+def set_hold(cam, slot=HOLD_SLOT):
+    """V9-hos (design 8.1): the camera's event process keeps the gate active while a fall is watched (hospital.py
+    writes H[110] = CLOCK_MONOTONIC ns until which to stay active; cmotion.c reads it before dropping frames).
+    Called once the camera's shared header exists (it is created after the gate is attached)."""
+    if not ENABLED or cam.get("motion") is None or cam.get("hdr") is None:
+        return
+    cg = cam["motion_cg"]
+    cg.cmotion_set_hold.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    cg.cmotion_set_hold(cam["motion"], ctypes.c_void_p(cam["hdr"].ctypes.data + slot * 8))

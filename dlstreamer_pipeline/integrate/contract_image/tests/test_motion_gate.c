@@ -71,6 +71,22 @@ int main(void) {
     cmotion_set_fire(g, (int *)&fire_on);
     fire(g, 1);
     check("fire switch off but a fire box arrives anyway (switch just turned off): active", g->tracking == 1);
+    /* V9-hos: a fall camera's event process holds the gate active (header slot, CLOCK_MONOTONIC ns) */
+    volatile long long hold = 0;
+    fire_on = 0;
+    g = cmotion_new();
+    cmotion_set_fire(g, (int *)&fire_on);
+    cmotion_set_hold(g, &hold);
+    for (int k = 0; k < 6; k++) det(g, 0);
+    check("hold not set: 6 empty frames -> quiet", g->tracking == 0);
+    hold = (long long)((mg_now() + 1.0) * 1e9);
+    { Fake f = {0, 0}; cur = &f; ProbeInfo i = {&f};
+      check("hold set while quiet: the next frame passes the gate (not left for the 5 s sweep)", mg_gate_probe(0, &i, g) == PROBE_OK); }
+    for (int k = 0; k < 20; k++) det(g, 0);
+    check("hold set: 20 empty frames -> still active", g->tracking == 1);
+    hold = (long long)((mg_now() - 1.0) * 1e9);
+    for (int k = 0; k < 6; k++) det(g, 0);
+    check("hold expired: 6 empty frames -> quiet again", g->tracking == 0);
     printf(fails ? "FAILED %d\n" : "ALL PASS\n", fails);
     return fails != 0;
 }
