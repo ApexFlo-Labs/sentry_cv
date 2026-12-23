@@ -1,0 +1,167 @@
+"""V9-hos (design 8.2): per-camera background worker for the pose and staff model requests.
+
+The rules thread never waits on a model: Hospital submits a HosJob (never blocks; when the bounded queue is full the
+oldest job is dropped and counted), this thread crops the person from the held frame, prepares the input, asks the
+shared model server on the camera's own "#hos" line, decodes, and posts a HosResult. Results of an older generation
+(the use case was switched off or its zones changed meanwhile) are dropped and counted as stale.
+"""
+from __future__ import annotations
+
+import collections
+import threading
+from dataclasses import dataclass, field
+
+import cv2
+
+import hos_models as hm
+
+
+@dataclass
+class HosJob:
+    kind: str                 # "fall_pose" or "staff"
+    subject: str              # V8 presence id
+    pts: int                  # held frame (stream pts)
+    t: float                  # observation time (arrival time of that frame)
+    box: tuple                # tracked box, frame pixels
+    generation: int
+    frame_size: tuple         # (width, height)
+    pad: float = 0.10         # 0.5 for the search around a lost fall candidate
+
+
+@dataclass
+class HosResult:
+    kind: str
+    subject: str
+    t: float
+    generation: int
+    pose: object = None       # fall_rules.Pose or None (no person matched in the crop)
+    staff_prob: float | None = None
+    frame_box: tuple | None = None
+    searched: bool = field(default=False)
+
+
+COUNTERS = ("pose_req", "pose_skipped", "staff_req", "staff_skipped", "dropped", "stale", "crop_gone", "errors")
+
+
+class HosWorker(threading.Thread):
+    def __init__(self, name, remote_factory, crop_fn, maxsize=8):
+        super().__init__(name=f"hos-{name}", daemon=True)
+        self.remotes = {kind: remote_factory(kind) for kind in hm.KINDS}
+        self.crop_fn, self.maxsize = crop_fn, maxsize
+        self.jobs = collections.deque()
+        self.out = collections.deque()
+        self.cv = threading.Condition()
+        self.generation = 0
+        self.running = True
+        self.counters = dict.fromkeys(COUNTERS, 0)
+
+    def submit(self, job: HosJob) -> None:
+        with self.cv:
+            if len(self.jobs) >= self.maxsize:
+                self.jobs.popleft()
+                self.counters["dropped"] += 1
+            self.jobs.append(job)
+            self.cv.notify()
+
+    def set_generation(self, generation: int) -> None:
+        with self.cv:
+            self.generation = generation
+            stale = [j for j in self.jobs if j.generation != generation]
+            self.jobs = collections.deque(j for j in self.jobs if j.generation == generation)
+            self.counters["stale"] += len(stale)
+
+    def results(self):
+        got = []
+        while self.out:
+            r = self.out.popleft()
+            if r.generation != self.generation:
+                self.counters["stale"] += 1
+            else:
+                got.append(r)
+        return got
+
+    def stop(self) -> None:
+        with self.cv:
+            self.running = False
+            self.cv.notify()
+
+    def run(self):
+        while True:
+            with self.cv:
+                while self.running and not self.jobs:
+                    self.cv.wait(0.5)
+                if not self.running:
+                    return
+                job = self.jobs.popleft()
+            if job.generation != self.generation:
+                self.counters["stale"] += 1
+                continue
+            try:
+                result = self._work(job)
+            except Exception as exc:  # noqa: BLE001 - one failed request never stops the worker
+                self.counters["errors"] += 1
+                if self.counters["errors"] <= 5:
+                    print(f"{self.name}: {job.kind} request failed: {type(exc).__name__}: {exc}", flush=True)
+                continue
+            if result is not None:
+                self.out.append(result)
+
+    def _work(self, job):
+        width, height = job.frame_size
+        x1, y1, x2, y2 = hm.pad_box(job.box, width, height, job.pad)
+        x1, y1, x2, y2 = x1 - x1 % 2, y1 - y1 % 2, x2 - x2 % 2, y2 - y2 % 2  # NV12 crops: even origin and size
+        if x2 - x1 < 2 or y2 - y1 < 2:
+            self.counters["crop_gone"] += 1
+            return None
+        crop = self.crop_fn(job.pts, x1, y1, x2, y2)
+        if crop is None or crop.size == 0:
+            self.counters["crop_gone"] += 1
+            return None
+        if job.kind == "staff":
+            self.counters["staff_req"] += 1
+            logits = self.remotes["staff"](hm.staff_input(crop))
+            if logits is None:
+                self.counters["staff_skipped"] += 1
+                return None
+            return HosResult("staff", job.subject, job.t, job.generation, staff_prob=hm.staff_prob(logits))
+        from fall_rules import Pose
+        lb, scale, px, py = hm.letterbox(crop)
+        self.counters["pose_req"] += 1
+        out = self.remotes["fall_pose"](lb)
+        if out is None:
+            self.counters["pose_skipped"] += 1
+            return None
+        cands = []
+        for xyxy, score, kp in hm.decode_pose(out):
+            b, k = hm.to_frame(xyxy, kp, (x1, y1), scale, px, py)
+            cands.append((b, score, k))
+        match = hm.best_match(cands, job.box, min_iou=0.1 if job.pad > 0.2 else 0.3)
+        if match is None:
+            return HosResult("fall_pose", job.subject, job.t, job.generation, searched=job.pad > 0.2)
+        box, _, kp = match
+        fallen, deg = hm.torso_fallen(kp)
+        return HosResult("fall_pose", job.subject, job.t, job.generation,
+                         pose=Pose(fallen=fallen, torso_deg=float(deg), t=job.t, lower_body=hm.lower_body(kp)),
+                         frame_box=tuple(float(v) for v in box), searched=job.pad > 0.2)
+
+
+def remote_factory(name, requests, response):
+    """Model-server proxies on the camera's "#hos" line; own request-id ranges so pose and staff never collide."""
+    from model_server import Remote
+
+    def make(kind):
+        remote = Remote(kind, name + "#hos", requests, response)
+        remote.rid = hm.KINDS.index(kind) << 40
+
+        def call(tensor):
+            return remote([tensor])["out"]
+        return call
+    return make
+
+
+def nv12_crop(request_crop):
+    """crop_fn from the event worker's request_crop (NV12 of only the box) -> BGR."""
+    def crop(pts, x1, y1, x2, y2):
+        nv = request_crop(pts, x1, y1, x2, y2)
+        return None if nv is None else cv2.cvtColor(nv, cv2.COLOR_YUV2BGR_NV12)
+    return crop

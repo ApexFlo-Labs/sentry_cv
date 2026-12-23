@@ -33,3 +33,11 @@ def test_models_present_and_pinned(tree):
     for name, digest in PINNED.items():
         path = tree / "integrate/models/hospital" / name
         assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
+
+def test_hos_line_wired(tree):
+    src = (tree / "integrate/integrate9.py").read_text()
+    assert src.count('"#hos"') >= 5 and src.count("hos_server=") == 2
+    assert (tree / "integrate/hos_worker.py").is_file()
+    assert 'LINES = (("", "model_server"), ("#scene", "scene_server"), ("#hos", "hos_server"))' in \
+        (tree / "integrate/contract_glue.py").read_text()

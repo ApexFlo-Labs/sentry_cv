@@ -243,6 +243,9 @@ class ConnReply:
         self.conn, self._lock = state["conn"], threading.Lock()
 
 
+LINES = (("", "model_server"), ("#scene", "scene_server"), ("#hos", "hos_server"))  # V9-hos: "#hos" pose/staff line
+
+
 def renew_reply_channels(ctx, name, requests, responses, paths):
     """C8 fix (2026-12-22): every event process of a camera gets its OWN model-server lines (request + reply).
 
@@ -255,7 +258,8 @@ def renew_reply_channels(ctx, name, requests, responses, paths):
     broken line stops only that line. The previous process's pipe ends kept here are closed (it is gone).
     Returns the event process's paths dict with the new lines."""
     paths = dict(paths)
-    for key, entry in ((name, "model_server"), (name + "#scene", "scene_server")):
+    for suffix, entry in LINES:
+        key = name + suffix
         if key not in responses:
             continue
         for old in paths.get(entry) or ():

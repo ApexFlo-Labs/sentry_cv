@@ -51,7 +51,7 @@ rm -rf "$C/dlstreamer_pipeline" "$C/edge_app" "$C/models"
 echo "== 2. contract glue (copies only; every edit must match exactly once)"
 cp "$B/contract_glue.py" "$B/motion_gate.py" "$B/face_gate.py" "$B/scene_windows.py" "$B/usecase_gates.py" \
    "$B/face_profile.py" "$B/enrollment_handoff.py" "$R/integrate/"
-cp "$B/hos_models.py" "$B/fall_rules.py" "$B/staff_vote.py" "$R/integrate/"   # V9-hos: fall + staff
+cp "$B/hos_models.py" "$B/fall_rules.py" "$B/staff_vote.py" "$B/hos_worker.py" "$R/integrate/"   # V9-hos: fall + staff
 python3 "$B/apply_contract_patch.py" "$R/integrate"
 python3 "$B/t2_parity_patch.py" "$R/integrate"   # T2 parity functions (user decision 2026-11-24)
 python3 "$B/face_patch.py" "$R/integrate"        # WHENet pose + clear-face gate (user decision 2026-11-24)
@@ -69,6 +69,7 @@ python3 "$B/v9_wire_patch.py" "$R/integrate"      # V9 wire fields and native fa
 python3 "$B/v9_delivery_patch.py" "$R/integrate"  # V9 queue pressure, status writes and enrollment delivery deadline
 python3 "$B/restart_channels_patch.py" "$R/integrate"  # each camera event process: own model-server request and reply lines (C8 fix 2026-12-22)
 python3 "$B/hospital_models_patch.py" "$R/integrate"   # V9-hos: fall_pose + staff kinds in the shared model server (never wait, never CPU)
+python3 "$B/hospital_usecases_patch.py" "$R/integrate" # V9-hos: fall + staff use cases (own #hos line, rules, events)
 # Code the image never runs (review 2026-12-09: nothing imports it; the only dynamic loader, contract_glue.child, starts
 # model_server / handoff_host / event_worker_shm). Left out of the image; the build stops if anything still imports it.
 UNUSED="runtime_supervisor sysmon v8code/pipeline/multi_camera_gst v8code/pipeline/dls_secondary v8code/pipeline/tracking

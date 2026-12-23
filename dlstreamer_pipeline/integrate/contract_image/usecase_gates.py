@@ -8,6 +8,8 @@ set at start and flipped LIVE when a new desired-state revision changes the came
   faces  person_identity with the   -> the camera's SCRFD element gets inference-interval = never (DL Streamer reads
          face profile (adaface)        it on every frame); head pose and AdaFace then have no faces to work on
   scene  full-frame scene_search    -> drop probe at the head of the scene tap (scene_windows.py)
+  fall   fall_detection use case    -> V9-hos: pose requests for the camera's watched people (hospital.py)
+  staff  staff_classification       -> V9-hos: staff crops for the camera's people (hospital.py)
 Not gated: decode, the vehicle/person detector and the tracker (nearly every use case needs them).
 Consequence (stated to the user): FACE_RECONNECT only helps on cameras with the face use case.
 USECASE_GATES=0 turns the switches off (everything runs, as before). Tests run all use cases, so nothing changes there.
@@ -18,7 +20,7 @@ import os
 from face_profile import FACE_PROFILES
 
 ENABLED = os.getenv("USECASE_GATES", "1") != "0"
-STEPS = ("fire", "plates", "faces", "scene")
+STEPS = ("fire", "plates", "faces", "scene", "fall", "staff")  # V9-hos: fall, staff appended (C reads the first four)
 NEVER = 4294967295  # gvadetect inference-interval: uint max = skip every frame
 
 
@@ -32,7 +34,9 @@ def needs(bindings):
     return {"fire": "fire_smoke" in apps,
             "plates": "anpr" in apps,
             "faces": face,
-            "scene": any(b.get("app") == "scene_windows" for b in bindings or [])}
+            "scene": any(b.get("app") == "scene_windows" for b in bindings or []),
+            "fall": "fall_detection" in apps,
+            "staff": "staff_classification" in apps}
 
 
 def _bindings(cam):

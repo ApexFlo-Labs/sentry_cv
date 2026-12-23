@@ -210,3 +210,23 @@ if __name__ == "__main__":
     test_request_error_still_ends_the_server()
     print("PASS 3: a request error still ends the model server (exit 1) for the watchdog")
     print("ALL PASS")
+
+
+class _Puts:
+    def __init__(self):
+        self.items = []
+
+    def put(self, item):
+        self.items.append(item)
+
+
+def test_renew_includes_hos_line():
+    """V9-hos: the camera's "#hos" line (pose/staff worker) is renewed with the others on every event-process start."""
+    ctx = mp.get_context("spawn")
+    requests = _Puts()
+    responses = {"cam": None, "cam#scene": None, "cam#hos": None}
+    paths = contract_glue.renew_reply_channels(ctx, "cam", requests, responses,
+                                               {"model_server": None, "scene_server": None, "hos_server": None})
+    assert [m[1] for m in requests.items] == ["cam", "cam#scene", "cam#hos"]
+    assert all(m[0] == "__add__" and len(m) == 4 for m in requests.items)
+    assert paths["hos_server"][1] is responses["cam#hos"]
