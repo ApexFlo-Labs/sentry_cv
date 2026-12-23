@@ -4,7 +4,8 @@ import usecase_gates as ug
 
 def test_needs_fall_and_staff():
     want = ug.needs([{"app": "fall_detection"}, {"app": "staff_classification"}, {"app": "fire_smoke"}])
-    assert want["fall"] and want["staff"] and want["fire"]
+    assert want["fall"] and want["staff"]
+    assert want["fire"] is False  # V9-hos: fire/smoke removed - the fire branch never gets a frame
     want = ug.needs([{"app": "person_presence"}])
     assert not want["fall"] and not want["staff"] and not want["fire"]
 

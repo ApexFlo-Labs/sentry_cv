@@ -61,3 +61,14 @@ def test_usecases_patch_applies_once(tree):
 
 def test_motion_hold_wired(tree):
     assert (tree / "integrate/integrate9.py").read_text().count("motion_gate.set_hold(c)") == 2
+
+
+def test_fire_model_gone(tree):
+    """V9-hos: no fire/smoke model in the image and no fire inference; the branch's pads stay (identity, no model)."""
+    src = (tree / "integrate/integrate9.py").read_text()
+    assert "smoke_fire.xml" not in src and "fire_rgb_model_proc" not in src
+    assert "identity name=fdet{n} silent=true" in src
+    assert "or fire < 1.5" not in src
+    assert not list((tree / "group_ingest/models").glob("smoke_fire.*"))
+    crit = (tree / "integrate/v8code/pipeline/sentinel_v8_handoff.py").read_text()
+    assert 'CRITICAL_EVENTS = {"fall_detected", "fall_recovered"}' in crit

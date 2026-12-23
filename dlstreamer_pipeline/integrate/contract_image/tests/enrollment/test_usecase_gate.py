@@ -24,7 +24,7 @@ def test_face_gate_applies_and_revises_supported_identity_profile(monkeypatch, p
         usecase_gates.apply(camera, pipeline, 5, Mock())
         pipeline.get_by_name.assert_called_with("sdet4")
         detector.set_property.assert_called_with("inference-interval", interval)
-        assert list(camera["ugates"]) == [1, 1, faces, 1]
+        assert list(camera["ugates"]) == [0, 1, faces, 1, 0, 0]  # V9-hos: fire removed; fall, staff appended (off here)
 
     apply(0, usecase_gates.NEVER)
     bindings[-1]["embedding_profile_ids"].append(profile)

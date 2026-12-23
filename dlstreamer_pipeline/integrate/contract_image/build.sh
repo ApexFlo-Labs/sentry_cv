@@ -40,7 +40,7 @@ mkdir -p "$R/integrate" "$R/group_ingest/secmodels"
    --exclude=./mock_agent.py --exclude=./loadgen.py --exclude=./cpu_sample.sh --exclude=./setup_layout.sh .) | (cd "$R/integrate" && tar xf -)
 (cd "$I/group_ingest" && tar cf - .) | (cd "$R/group_ingest" && tar xf -)
 cp -r "$C/edge_app" "$R/group_ingest/edge_app"
-cp "$C/models/traffic-v11/openvino/smoke_fire.xml" "$C/models/traffic-v11/openvino/smoke_fire.bin" "$R/group_ingest/models/"
+# V9-hos: no smoke_fire model (fire/smoke removed; hospital_fire_off_patch.py)
 for d in traffic-v11 surveillance scene; do cp -r "$C/models/$d" "$R/group_ingest/secmodels/"; done
 ln -s /tmp/sentinel/ov_cache "$R/ov_cache"           # her OpenVINO cache path -> writable /tmp/sentinel
 sed -i "s#/home/admin1/chandana_optimization#/opt/dls-integrate/home/chandana_optimization#g" "$R/group_ingest/app/test_nomux.json"
@@ -70,6 +70,7 @@ python3 "$B/v9_delivery_patch.py" "$R/integrate"  # V9 queue pressure, status wr
 python3 "$B/restart_channels_patch.py" "$R/integrate"  # each camera event process: own model-server request and reply lines (C8 fix 2026-12-22)
 python3 "$B/hospital_models_patch.py" "$R/integrate"   # V9-hos: fall_pose + staff kinds in the shared model server (never wait, never CPU)
 python3 "$B/hospital_usecases_patch.py" "$R/integrate" # V9-hos: fall + staff use cases (own #hos line, rules, events)
+python3 "$B/hospital_fire_off_patch.py" "$R/integrate" # V9-hos: fire/smoke removed (no model, no inference)
 # Code the image never runs (review 2026-12-09: nothing imports it; the only dynamic loader, contract_glue.child, starts
 # model_server / handoff_host / event_worker_shm). Left out of the image; the build stops if anything still imports it.
 UNUSED="runtime_supervisor sysmon v8code/pipeline/multi_camera_gst v8code/pipeline/dls_secondary v8code/pipeline/tracking

@@ -31,7 +31,7 @@ def needs(bindings):
         and any(profile in FACE_PROFILES for profile in (b.get("embedding_profile_ids") or []))
         for b in bindings or []
     )
-    return {"fire": "fire_smoke" in apps,
+    return {"fire": False,  # V9-hos: fire/smoke removed (hospital_fire_off_patch.py): the fire branch never gets a frame
             "plates": "anpr" in apps,
             "faces": face,
             "scene": any(b.get("app") == "scene_windows" for b in bindings or []),
