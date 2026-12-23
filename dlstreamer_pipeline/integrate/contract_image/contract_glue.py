@@ -48,6 +48,22 @@ def dump_threads(reason):
     sys.stderr.flush()
 
 
+STALL_FIRST_S = 60  # before the engine's first main output: a cold start's first GPU inference can be slow
+STALL_AFTER_S = 20  # after it: a quiet camera still sends one frame every 5 s, so 20 s of nothing means the GPU hung
+
+
+def stall_seconds(state, stuck, main_out, report_s):
+    """One call per engine report (every report_s s); stuck = the engine's own check for this report (frames in, main +
+    motion-gate-quiet frames under 5 % of the cameras' fps). Returns how long it has been stuck, once that
+    reaches the limit (then the worker stops and is restarted), else 0. After an i915 GPU hang + context reset the shared
+    detector never recovers in-process (stall-gdb11, 2026-12-23), so a shorter limit loses fewer events (user 2026-12-23)."""
+    if main_out > 0:
+        state["seen"] = True
+    state["n"] = state.get("n", 0) + 1 if stuck else 0
+    stalled = state["n"] * report_s
+    return stalled if stalled >= (STALL_AFTER_S if state.get("seen") else STALL_FIRST_S) else 0
+
+
 def die_with_parent():
     """Child processes end when the worker ends, also on SIGKILL from the supervisor (no orphan event processes
     publishing with an old revision, no orphan holding NPU/GPU contexts)."""

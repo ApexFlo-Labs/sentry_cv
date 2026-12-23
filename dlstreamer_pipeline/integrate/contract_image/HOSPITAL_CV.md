@@ -71,3 +71,10 @@ dataclass defaults in those files; desired state does not change them.
 ## Removed
 
 - Fire/smoke: no model in the image, no inference; the fire branch is a pass-through that never gets frames.
+
+## Engine stall restart (2026-12-23)
+An i915 GPU hang resets the shared person detector's GPU context; the engine never recovers in-process, so every camera
+stops. The worker stops itself and the supervisor restarts it. The limit is now 20 s of no output once the engine has
+produced output (60 s before that, for a slow first GPU inference). The stall check itself is unchanged (frames in,
+main + motion-gate-quiet frames under 5 % of the cameras' fps). Code: `contract_glue.stall_seconds`,
+`fast_stall_restart_patch.py`.

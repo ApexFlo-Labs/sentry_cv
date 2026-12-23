@@ -72,6 +72,7 @@ python3 "$B/restart_channels_patch.py" "$R/integrate"  # each camera event proce
 python3 "$B/hospital_models_patch.py" "$R/integrate"   # V9-hos: fall_pose + staff kinds in the shared model server (never wait, never CPU)
 python3 "$B/hospital_usecases_patch.py" "$R/integrate" # V9-hos: fall + staff use cases (own #hos line, rules, events)
 python3 "$B/hospital_fire_off_patch.py" "$R/integrate" # V9-hos: fire/smoke removed (no model, no inference)
+python3 "$B/fast_stall_restart_patch.py" "$R/integrate"  # V9-hos: restart 20 s after a GPU hang instead of 60 s (user 2026-12-23)
 # Code the image never runs (review 2026-12-09: nothing imports it; the only dynamic loader, contract_glue.child, starts
 # model_server / handoff_host / event_worker_shm). Left out of the image; the build stops if anything still imports it.
 UNUSED="runtime_supervisor sysmon v8code/pipeline/multi_camera_gst v8code/pipeline/dls_secondary v8code/pipeline/tracking
