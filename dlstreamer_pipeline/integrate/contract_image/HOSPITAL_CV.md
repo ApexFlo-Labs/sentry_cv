@@ -78,3 +78,12 @@ stops. The worker stops itself and the supervisor restarts it. The limit is now 
 produced output (60 s before that, for a slow first GPU inference). The stall check itself is unchanged (frames in,
 main + motion-gate-quiet frames under 5 % of the cameras' fps). Code: `contract_glue.stall_seconds`,
 `fast_stall_restart_patch.py`.
+
+## Fewer GPU frame reads (2026-12-23)
+Each crop reads (CPU-maps) a GPU frame the shared detector may still be using, the suspected trigger of the i915 hang.
+- The worker takes every queued job for the same frame together, reads the area covering all their boxes once, and
+  cuts each crop from it (`HosWorker._take_frame_crops`).
+- A pose check within 0.25 s of due (at most half its interval) joins a frame that is read anyway, so people's checks
+  share frames (`Hospital._flush_poses`). Nobody is checked earlier than that, so a still person (every 2 s) is checked
+  at most about 12 % more often and a moving person (every 0.5 s) at most twice as often while out of step; they fall
+  into step after one check.

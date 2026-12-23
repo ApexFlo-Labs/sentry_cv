@@ -325,3 +325,30 @@ def test_unknown_pose_widens_the_next_crop():
     rig.run(t, t + 1.0, {1: UP})
     pads = [j.pad for j in rig.w.jobs if j.kind == "fall_pose"]
     assert pads and all(p == 0.10 for p in pads)
+
+
+# Stall work 2026-12-23: people's pose checks share frames, so the worker reads fewer GPU frames.
+OTHER = (900, 100, 940, 300)
+
+
+def pose_pts(rig, subject, t_from_pts=0):
+    return [j.pts for j in rig.w.jobs if j.kind == "fall_pose" and j.subject == subject and j.pts > t_from_pts]
+
+
+def test_two_people_pose_checks_land_on_the_same_frames():
+    rig = Rig([fall_binding()])
+    rig.run(0, 0.25, {1: UP})
+    rig.run(0.25, 5.0, {1: UP, 2: OTHER})  # person 2 arrives a quarter second out of step
+    p1, p2 = pose_pts(rig, "p1", 3), pose_pts(rig, "p2", 3)
+    assert p1 and p1 == p2
+    assert len(pose_pts(rig, "p1")) <= 11  # never more often than every 0.5 s
+
+
+def test_a_still_person_joins_only_when_nearly_due():
+    rig = Rig([fall_binding()])
+    rig.run(0, 12.0, {1: UP})                       # person 1 still for > 10 s: every 2 s
+    rig.w.jobs.clear()
+    rig.run(12.0, 20.0, lambda t: {1: UP, 2: (900 + 40 * (int(t * 8) % 2), 100, 940 + 40 * (int(t * 8) % 2), 300)})
+    still = [j.t for j in rig.w.jobs if j.subject == "p1"]
+    gaps = [b - a for a, b in zip(still, still[1:])]
+    assert gaps and min(gaps) >= 1.75 - 1e-6

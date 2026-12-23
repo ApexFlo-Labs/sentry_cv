@@ -30,6 +30,7 @@ WIDE_PAD = 2.0            # pose crop pad after an unknown pose (box holds only 
 WIDE_FOR_S = 10.0
 DEBUG = os.getenv("HOS_DEBUG") == "1"         # wide crops for this long after the last unknown pose (known pose from a normal crop: off)
 STAFF_JOB_GAP_S = 1.0
+JOIN_EARLY_S = 0.25       # a pose check this close to due joins a frame that is read anyway (at most half its interval)
 STAFF_FORGET_S = 300.0
 
 
@@ -65,6 +66,7 @@ class Hospital:
         self.fall_bindings, self.staff_bindings, self.zones = [], [], {}
         self._fall_sig = self._staff_sig = None
         self.counters = {"recovery_dropped": 0}
+        self._reading, self._pose_plan = False, []  # per step: frame read for a crop / pose checks of this frame
         self._reset_fall()
         self.in_staff, self.staff_job_at, self.staff_seen = {}, {}, {}
         self.reconfigure(pipeline.bindings, pipeline.zones)
@@ -137,6 +139,7 @@ class Hospital:
             self.in_staff[presence_id] = any(self._contains(b, point) for b in self.staff_bindings)
 
     def _job(self, kind, subject, pts, now, box, width, height, pad=0.10):
+        self._reading = True  # this frame is read for a crop: nearly due pose checks join it (_flush_poses)
         self.w.submit(HosJob(kind=kind, subject=subject, pts=pts, t=now, box=tuple(box), generation=self.generation,
                              frame_size=(width, height), pad=pad))
 
@@ -145,6 +148,7 @@ class Hospital:
             return
         height, width = packet.frame.shape[:2]
         pts = (getattr(packet, "analytics_state", None) or {}).get("pts")
+        self._reading, self._pose_plan = False, []
         for r in self.w.results():
             if r.generation != self.generation:
                 continue
@@ -226,6 +230,7 @@ class Hospital:
                 lost["search"] = now
                 self._job("fall_pose", subject, pts, now, self.fall.last_box(subject), width, height,
                           pad=WIDE_PAD if self.wide_until.get(subject, -1e18) > now else 0.5)
+        self._flush_poses(now, pts, width, height)
         if watched:
             self.hold_fn(self.clock() + 1.0)
         if DEBUG and now - self._debug_at >= 1.0:  # HOS_DEBUG=1 (diagnosis only): per-person fall state once a second
@@ -260,13 +265,18 @@ class Hospital:
                 still_since = now
         self.still[subject] = (box, still_since)
         last = self.pose_job_at.get(subject, -1e18)
-        if candidate:
-            due = True
-        elif now - still_since >= STILL_AFTER_S:
-            due = now - last >= POSE_STILL_EVERY_S - 1e-9
-        else:
-            due = now - last >= POSE_EVERY_S - 1e-9
-        if due and pts is not None:
+        every = POSE_STILL_EVERY_S if now - still_since >= STILL_AFTER_S else POSE_EVERY_S
+        due = candidate or now - last >= every - 1e-9
+        near = now - last >= every - min(JOIN_EARLY_S, every / 2) - 1e-9
+        if (due or near) and pts is not None:
+            self._pose_plan.append((subject, box, due))
+
+    def _flush_poses(self, now, pts, width, height):
+        """Pose checks of this frame: the due ones, plus the nearly due ones whenever the frame is read anyway, so
+        people's checks share frames and the worker reads fewer GPU frames (stall work 2026-12-23)."""
+        if not (self._reading or any(due for _, _, due in self._pose_plan)):
+            return
+        for subject, box, _ in self._pose_plan:
             self.pose_job_at[subject] = now
             self._job("fall_pose", subject, pts, now, box, width, height,
                       pad=WIDE_PAD if self.wide_until.get(subject, -1e18) > now else 0.10)

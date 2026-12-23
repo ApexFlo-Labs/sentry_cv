@@ -209,3 +209,59 @@ def test_stop_waits_for_a_crop_in_progress():
     w.submit(job())
     time.sleep(0.2)
     assert len(finished) == n
+
+
+# Stall work 2026-12-23: every crop maps a GPU frame the shared detector may still be using (suspected trigger of the
+# i915 hang). Jobs queued for the same frame share one read; each person's crop is cut from it.
+FRAME = (np.arange(1080 * 1920 * 3) % 251).astype(np.uint8).reshape(1080, 1920, 3)
+
+
+def framed_worker(jobs):
+    calls = []
+
+    def crop(pts, x1, y1, x2, y2):
+        calls.append((pts, x1, y1, x2, y2))
+        return FRAME[y1:y2, x1:x2].copy()
+    w = HosWorker("cam", lambda kind: (lambda tensor: None), crop)
+    for j in jobs:
+        w.submit(j)
+    return w, calls
+
+
+def padded(j):
+    x1, y1, x2, y2 = hm.pad_box(j.box, 1920, 1080, j.pad)
+    return x1 - x1 % 2, y1 - y1 % 2, x2 - x2 % 2, y2 - y2 % 2
+
+
+def test_jobs_for_one_frame_read_it_once():
+    a = HosJob("fall_pose", "p1", 77, 10.0, (100, 100, 200, 500), 0, (1920, 1080))
+    b = HosJob("fall_pose", "p2", 77, 10.0, (900, 300, 1000, 700), 0, (1920, 1080))
+    c = HosJob("staff", "p1", 77, 10.0, (100, 100, 200, 500), 0, (1920, 1080))
+    w, calls = framed_worker([a, b, c])
+    got = w._take_frame_crops()
+    assert len(calls) == 1
+    assert [g[0] for g in got] == [a, b, c]
+    for j, crop, box in got:
+        x1, y1, x2, y2 = padded(j)
+        assert box == (x1, y1, x2, y2)
+        assert np.array_equal(crop, FRAME[y1:y2, x1:x2])
+    assert not w.jobs
+
+
+def test_jobs_for_other_frames_wait_for_their_own_read():
+    a = HosJob("fall_pose", "p1", 77, 10.0, (100, 100, 200, 500), 0, (1920, 1080))
+    b = HosJob("fall_pose", "p2", 78, 10.1, (900, 300, 1000, 700), 0, (1920, 1080))
+    w, calls = framed_worker([a, b])
+    assert [g[0] for g in w._take_frame_crops()] == [a]
+    assert [g[0] for g in w._take_frame_crops()] == [b]
+    assert [c[0] for c in calls] == [77, 78]
+
+
+def test_frame_gone_drops_every_job_of_that_frame():
+    a = HosJob("fall_pose", "p1", 77, 10.0, (100, 100, 200, 500), 0, (1920, 1080))
+    b = HosJob("staff", "p2", 77, 10.0, (900, 300, 1000, 700), 0, (1920, 1080))
+    w = HosWorker("cam", lambda kind: (lambda tensor: None), lambda *a: None)
+    w.submit(a)
+    w.submit(b)
+    assert w._take_frame_crops() == []
+    assert w.counters["crop_gone"] == 2
