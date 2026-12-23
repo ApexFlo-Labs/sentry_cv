@@ -1,0 +1,209 @@
+"""Fall rules (V9-hos design 5.4-5.6): synthetic tracked boxes at 8 fps, no models."""
+from fall_rules import FallTracker, Pose
+
+DT = 0.125
+UP = (100, 100, 140, 300)            # w/h 0.2: upright
+MID = (100, 180, 190, 300)           # w/h 0.75, h 120: neither upright nor down (slow descent)
+DOWN = (60, 260, 260, 320)           # w/h 3.3: down
+BED = [(40, 240), (280, 240), (280, 330), (40, 330)]       # contains MID/DOWN/UP bottom-centres
+LOW_BED = [(40, 310), (280, 310), (280, 330), (40, 330)]   # contains only DOWN's bottom-centre
+
+
+def run(tr, subject, t0, t1, box, events, **kw):
+    t = t0
+    while t < t1 - 1e-9:
+        b = box(t) if callable(box) else box
+        p = kw.get("pose")
+        p = p(t) if callable(p) else p
+        events += tr.observe(subject, round(t, 3), b, pose=p, role=kw.get("role"), beds=kw.get("beds", ()))
+        t += DT
+    return round(t, 3)
+
+
+def kinds(events):
+    return [e.kind for e in events]
+
+
+def fast_fall(tr, subject="a", beds=(), down=DOWN, up=UP):
+    ev = []
+    t = run(tr, subject, 0.0, 2.0, up, ev, beds=beds)
+    t = run(tr, subject, t, 6.0, down, ev, beds=beds)
+    return ev, t
+
+
+def test_fast_collapse_confirms_after_3s_critical():
+    tr = FallTracker()
+    ev = []
+    t = run(tr, "a", 0.0, 2.0, UP, ev)
+    run(tr, "a", t, 10.0, DOWN, ev)
+    assert kinds(ev) == ["fall_detected"]
+    e = ev[0]
+    assert 5.0 - 1e-6 <= e.t <= 5.125 + 1e-6
+    assert e.severity == "critical" and e.bed_context == "no_bed" and e.fall_type == "fall"
+    assert e.down_started_at == 2.0 and e.episode_id
+
+
+def test_slow_descent_is_warning():
+    tr = FallTracker()
+    ev = []
+    t = run(tr, "a", 0.0, 2.0, UP, ev)
+    t = run(tr, "a", t, 4.0, MID, ev)
+    run(tr, "a", t, 15.0, DOWN, ev)
+    assert kinds(ev) == ["fall_detected"]
+    assert ev[0].severity == "warning"
+
+
+def test_slow_lie_down_in_bed_is_quiet():
+    tr = FallTracker()
+    ev = []
+    t = run(tr, "a", 0.0, 2.0, UP, ev, beds=[BED])
+    t = run(tr, "a", t, 4.0, MID, ev, beds=[BED])
+    run(tr, "a", t, 64.0, DOWN, ev, beds=[BED])
+    assert ev == []
+
+
+def test_roll_over_in_bed_is_quiet():
+    tr = FallTracker()
+    ev = []
+    t = run(tr, "a", 0.0, 2.0, UP, ev, beds=[BED])
+    t = run(tr, "a", t, 4.0, MID, ev, beds=[BED])
+    roll = lambda t: Pose(fallen=int(t * 2) % 2 == 0, torso_deg=30.0, t=t, lower_body=[(150, 315), (170, 318)])
+    run(tr, "a", t, 64.0, DOWN, ev, beds=[BED], pose=roll)
+    assert ev == []
+
+
+def test_fast_collapse_in_bed_area_alerts():
+    tr = FallTracker()
+    ev, _ = fast_fall(tr, beds=[BED])
+    assert kinds(ev) == ["fall_detected"]
+    assert ev[0].bed_context == "in_bed_area" and ev[0].severity == "critical"
+
+
+def test_down_outside_bed_after_bed_is_bed_fall():
+    tr = FallTracker()
+    ev = []
+    outside = (300, 400, 500, 460)
+    t = run(tr, "a", 0.0, 5.0, UP, ev, beds=[BED])           # standing at the bed (bottom-centre inside)
+    run(tr, "a", t, 10.0, outside, ev, beds=[BED])
+    assert kinds(ev) == ["fall_detected"]
+    e = ev[0]
+    assert e.fall_type == "bed_fall" and e.bed_context == "from_bed" and e.severity == "critical"
+
+
+def test_feet_below_bed_edge_alerts():
+    tr = FallTracker()
+    ev = []
+    t = run(tr, "a", 0.0, 2.0, UP, ev, beds=[LOW_BED])
+    t = run(tr, "a", t, 4.0, MID, ev, beds=[LOW_BED])
+    lying = lambda t: Pose(fallen=True, torso_deg=20.0, t=t, lower_body=[(150, 340), (170, 340)])
+    run(tr, "a", t, 15.0, DOWN, ev, beds=[LOW_BED], pose=lying)
+    assert kinds(ev) == ["fall_detected"]
+    assert ev[0].bed_context == "beside_bed" and ev[0].fall_type == "fall"
+
+
+def test_undetermined_pose_never_upright():
+    tr = FallTracker()
+    ev, t = fast_fall(tr)
+    unknown = lambda t: Pose(fallen=None, torso_deg=90.0, t=t, lower_body=[])
+    run(tr, "a", t, t + 5.0, DOWN, ev, pose=unknown)
+    assert kinds(ev) == ["fall_detected"]
+
+
+def test_recovery_after_2s_upright():
+    tr = FallTracker()
+    ev, t = fast_fall(tr)
+    t2 = run(tr, "a", t, t + 1.875, UP, ev)
+    assert kinds(ev) == ["fall_detected"]
+    run(tr, "a", t2, t2 + 1.0, UP, ev)
+    assert kinds(ev) == ["fall_detected", "fall_recovered"]
+    assert ev[1].episode_id == ev[0].episode_id and ev[1].down_seconds > 0
+
+
+def test_track_lost_while_down_never_recovers():
+    tr = FallTracker()
+    ev, t = fast_fall(tr)
+    end = t + 200.0
+    while t < end:
+        tr.missing("a", t)
+        tr.tick(t)
+        t += DT
+    assert kinds(ev) == ["fall_detected"]
+    assert tr.open_episode("a") is None
+
+
+def test_occlusion_gap_does_not_advance_recovery():
+    tr = FallTracker()
+    ev, t = fast_fall(tr)
+    ev += tr.observe("a", t + 5.0, UP)
+    ev += tr.observe("a", t + 10.0, UP)
+    assert kinds(ev) == ["fall_detected"]
+
+
+def test_gap_does_not_advance_confirmation():
+    tr = FallTracker()
+    ev = []
+    run(tr, "a", -2.0, 0.0, UP, ev)
+    ev += tr.observe("a", 0.0, DOWN)
+    ev += tr.observe("a", 4.0, DOWN)
+    assert ev == []
+
+
+def test_reattach_continues_episode():
+    tr = FallTracker()
+    ev, t = fast_fall(tr)
+    for _ in range(80):
+        tr.missing("a", t)
+        t += DT
+    assert tr.reattach("b", t, DOWN) == "a"
+    t = run(tr, "b", t, t + 2.0, DOWN, ev)
+    assert kinds(ev) == ["fall_detected"]
+    run(tr, "b", t, t + 3.0, UP, ev)
+    assert kinds(ev) == ["fall_detected", "fall_recovered"]
+    assert ev[1].episode_id == ev[0].episode_id
+
+
+def test_reattach_ambiguous_refuses():
+    tr = FallTracker()
+    ev, t = fast_fall(tr, "a")
+    ev2, t = fast_fall(tr, "c")
+    for _ in range(8):
+        tr.missing("a", t)
+        tr.missing("c", t)
+        t += DT
+    assert tr.reattach("b", t, DOWN) is None
+
+
+def test_staff_kneeling_not_fall_until_immobile():
+    tr = FallTracker()
+    ev = []
+    t = run(tr, "a", 0.0, 2.0, UP, ev, role="staff")
+    t = run(tr, "a", t, 4.0, MID, ev, role="staff")
+    kneel = lambda t: Pose(fallen=False, torso_deg=60.0, t=t, lower_body=[])
+    jitter = lambda t: (60 + (10 if int(t * 8) % 2 else 0), 220, 200 + (10 if int(t * 8) % 2 else 0), 320)
+    t = run(tr, "a", t, 14.0, jitter, ev, role="staff", pose=kneel)
+    assert ev == []
+    run(tr, "a", t, 18.0, (60, 220, 200, 320), ev, role="staff", pose=kneel)
+    assert kinds(ev) == ["fall_detected"]
+
+
+def test_cooldown_60s_after_recovery():
+    tr = FallTracker()
+    ev, t = fast_fall(tr)
+    t = run(tr, "a", t, t + 3.0, UP, ev)
+    recovered_at = ev[-1].t
+    t = run(tr, "a", t, recovered_at + 10.0, UP, ev)
+    t = run(tr, "a", t, t + 5.0, DOWN, ev)
+    assert kinds(ev) == ["fall_detected", "fall_recovered"]
+    t = run(tr, "a", t, t + 3.0, UP, ev)
+    t = run(tr, "a", t, recovered_at + 70.0, UP, ev)
+    run(tr, "a", t, t + 5.0, DOWN, ev)
+    assert kinds(ev).count("fall_detected") == 2
+
+
+def test_close_is_silent():
+    tr = FallTracker()
+    ev, t = fast_fall(tr)
+    assert tr.close("a") is None
+    run(tr, "a", t, t + 5.0, UP, ev)
+    assert kinds(ev) == ["fall_detected"]
+    assert tr.open_episode("a") is None
