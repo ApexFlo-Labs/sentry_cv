@@ -252,6 +252,8 @@ def drain_leftovers(q) -> int:
     is 1.2 MB, far above a pipe buffer) leaves the rest of that message in the pipe; reading it raises (e.g.
     UnpicklingError). That ends the drain: the channel is replaced by renew_reply_channels right after."""
     import queue
+    if isinstance(q, ConnReply):  # final review I3: a private line is closed and replaced by renew_reply_channels;
+        return 0                  # reading a torn leftover from it could block the main loop, so never read it
     dropped = 0
     while True:
         try:

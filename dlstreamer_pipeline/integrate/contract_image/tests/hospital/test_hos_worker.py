@@ -150,3 +150,22 @@ def test_stop_waits_for_the_request_in_progress():
     assert started.wait(2)
     w.stop()
     assert finished.is_set() and not w.is_alive()
+
+
+def test_drain_never_blocks_on_a_private_reply_line():
+    """Final review I3: a torn leftover whose bytes look like the start of a long message made recv() wait for bytes
+    that never come, on the engine's main loop. Private lines are replaced by renew_reply_channels: never read them."""
+    import multiprocessing as mp
+    import os
+    import struct
+    import threading
+    import contract_glue
+    reader, writer = mp.Pipe(duplex=False)
+    os.write(writer.fileno(), struct.pack("!i", 100000) + b"\x80" * 16)  # a length header, then only 16 bytes
+    done = []
+    t = threading.Thread(target=lambda: done.append(contract_glue.drain_leftovers(contract_glue.ConnReply(reader))),
+                         daemon=True)
+    t.start()
+    t.join(2.0)
+    assert done == [0]
+    writer.close()
