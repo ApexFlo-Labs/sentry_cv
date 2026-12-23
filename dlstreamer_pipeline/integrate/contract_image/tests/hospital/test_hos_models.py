@@ -178,3 +178,16 @@ def test_server_sends_small_pose_rows():
     assert hm.pose_rows(np.zeros((1, 56, 5376), np.float32)).shape == (0, 56)
     logits = np.array([[0.1, 2.0]], np.float32)
     assert hm.SERVER_OUTPUT["staff"](logits) is logits
+
+
+def test_skip_reply_to_a_closed_line_never_raises():
+    """Final review C2: a skip reply to a camera line closed by renewal must not end the model server."""
+    class Busy:
+        def is_ready(self):
+            return False
+
+    def reply(rid, data):
+        raise BrokenPipeError("line closed")
+
+    import contextlib
+    assert hm.submit_or_skip(Busy(), contextlib.nullcontext(), None, ("cam", 7), reply) is False

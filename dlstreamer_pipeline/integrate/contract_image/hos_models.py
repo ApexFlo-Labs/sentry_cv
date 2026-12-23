@@ -161,7 +161,10 @@ def submit_or_skip(queue, lock, tensor, userdata, reply):
         if queue.is_ready():
             queue.start_async({0: tensor}, userdata)
             return True
-    reply(userdata[1], None)
+    try:  # final review C2: the camera's line may have just been closed by renewal; a lost skip reply is harmless
+        reply(userdata[1], None)
+    except (OSError, ValueError, KeyError):
+        pass
     return False
 
 
