@@ -256,3 +256,38 @@ def test_pixels_gone_falls_back_then_unavailable():
     fall_now(rig)
     (e, evidence, _), = [x for x in rig.p.persisted if x[0]["event_type"] == "fall_detected"]
     assert e["evidence_status"] == "unavailable" and evidence == []
+
+
+def test_lost_person_found_lying_by_searches_confirms_fall():
+    """Final review I5: consecutive successful searches (every 0.5 s) of a lost, lying person add up to the 3 s."""
+    from fall_rules import Pose
+    rig = Rig([fall_binding()])
+    t = rig.run(0, 2.0, {1: UP})
+    t = rig.run(t, 2.5, {1: DOWN})
+    end = t + 6.0
+    while t < end - 1e-9:
+        for j in [j for j in rig.w.jobs if j.pad == 0.5]:
+            rig.w.queued.append(HosResult("fall_pose", "p1", t, rig.w.generation, pose=Pose(True, 10.0, t),
+                                          frame_box=DOWN, searched=True))
+        rig.w.jobs.clear()
+        rig.frame_at(round(t, 3), {})
+        t += DT
+    assert len(rig.events("fall_detected")) == 1
+
+
+def test_lost_person_found_upright_by_search_never_recovers():
+    """Tracking loss is never a recovery: searches finding an upright pose at the old box do not end the episode."""
+    from fall_rules import Pose
+    rig = Rig([fall_binding()])
+    t = rig.run(0, 2.0, {1: UP})
+    t = rig.run(t, 8.0, {1: DOWN})
+    assert len(rig.events("fall_detected")) == 1
+    end = t + 6.0
+    while t < end - 1e-9:
+        for j in [j for j in rig.w.jobs if j.pad == 0.5]:
+            rig.w.queued.append(HosResult("fall_pose", "p1", t, rig.w.generation, pose=Pose(False, 90.0, t),
+                                          frame_box=UP, searched=True))
+        rig.w.jobs.clear()
+        rig.frame_at(round(t, 3), {})
+        t += DT
+    assert rig.events("fall_recovered") == []

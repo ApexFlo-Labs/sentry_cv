@@ -187,19 +187,25 @@ class Hospital:
         for subject in self.fall.subjects():
             if subject in seen:
                 continue
-            self.fall.missing(subject, now)
             if not (self.fall.is_candidate(subject) or self.fall.open_episode(subject)):
+                self.fall.missing(subject, now)
                 continue
             watched = True
             lost = self.lost.setdefault(subject, {"since": now, "search": -1e18})
             r = self.poses.pop(subject, None)
             info = self.subject_info.get(subject)
+            searching = pts is not None and now - lost["since"] <= SEARCH_FOR_S and self.fall.last_box(subject) is not None
             if r is not None and r.pose is not None and r.frame_box is not None and info is not None:
+                lying = bool(r.pose.fallen) or r.pose.torso_deg < self.fall.c.ground_torso_deg
+                if not lying:  # final review I5: a search adds down time only; an upright pose there is no recovery
+                    self.fall.missing(subject, now)
                 events = self.fall.observe(subject, now, r.frame_box, r.pose, None,
                                            self._beds(info[1], width, height))  # found lying where the box was lost
                 self._emit(events, now, frame_id, width, height)
-            elif (pts is not None and now - lost["since"] <= SEARCH_FOR_S and now - lost["search"] >= SEARCH_EVERY_S - 1e-9
-                  and self.fall.last_box(subject) is not None):
+            elif r is not None or not searching:
+                self.fall.missing(subject, now)  # a search that found no one, or no search: the gap breaks continuity
+            # between searches nothing is called: observe() itself counts no gap longer than max_gap_s (1 s)
+            if r is None and searching and now - lost["search"] >= SEARCH_EVERY_S - 1e-9:
                 lost["search"] = now
                 self._job("fall_pose", subject, pts, now, self.fall.last_box(subject), width, height, pad=0.5)
         if watched:

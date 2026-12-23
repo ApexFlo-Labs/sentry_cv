@@ -44,7 +44,8 @@ dataclass defaults in those files; desired state does not change them.
   has not moved for 3 s: still and down is reported either way.
 - `fall_recovered` after 2 s upright, only for an episode whose `fall_detected` was accepted by delivery; then a
   60 s cooldown for that person.
-- Lost track: the box is searched (pad 0.5) every 0.5 s for 10 s; a pose found there counts. A new track is
+- Lost track: the box is searched (pad 0.5) every 0.5 s for 10 s; a lying pose found there counts as down time
+  (searches 0.5 s apart add up); an upright pose found there only breaks the count, never recovers. A new track is
   re-attached to an open episode when it is itself down (w/h ≥ 0.85; a standing person never takes over an
   episode) and IoU ≥ 0.5 with the last box (unique) or its centre is within one box height, within 120 s; the 2 s
   upright count starts from zero after re-attach. After 120 s unseen the episode closes without an event.
