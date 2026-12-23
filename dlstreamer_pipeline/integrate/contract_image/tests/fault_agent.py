@@ -105,6 +105,8 @@ class FaultHandler(socketserver.StreamRequestHandler):
         record = {"t": time.time(), "mono": received, "mode": mode, "active": active,
                   "package_id": manifest.get("package_id"),
                   "event_type": (manifest.get("observation") or {}).get("event_type"),
+                  **{k: (manifest.get("observation") or {})[k] for k in ("role", "role_confidence", "fall_type", "severity",
+                     "bed_context", "evidence_status", "down_seconds") if k in (manifest.get("observation") or {})},  # V9-hos
                   "camera_id": (manifest.get("observation") or {}).get("camera_id"),
                   "manifest_sha": hashlib.sha256(canonical(manifest)).hexdigest(),
                   "evidence_sha": hashlib.sha256(b"".join(n.encode() + b"\0" + parts[n] for n in sorted(parts))).hexdigest()}
