@@ -207,3 +207,29 @@ def test_close_is_silent():
     run(tr, "a", t, t + 5.0, UP, ev)
     assert kinds(ev) == ["fall_detected"]
     assert tr.open_episode("a") is None
+
+
+def test_reattach_refuses_upright_visitor():
+    """Final review C1: a standing visitor near a hidden fallen patient must not inherit the episode."""
+    tr = FallTracker()
+    ev, t = fast_fall(tr)
+    for _ in range(8):
+        tr.missing("a", t)
+        t += DT
+    assert tr.reattach("visitor", t, UP) is None
+    run(tr, "visitor", t, t + 5.0, UP, ev)
+    assert kinds(ev) == ["fall_detected"]
+
+
+def test_one_ambiguous_pose_in_bed_is_not_upright():
+    """Final review I4: one not-fallen pose with a lying torso in a narrow box is not 'upright' (no fast descent)."""
+    tr = FallTracker()
+    ev = []
+    legs = [(150, 315), (170, 318)]
+    t = run(tr, "a", 0.0, 2.0, UP, ev, beds=[BED])
+    t = run(tr, "a", t, 4.0, MID, ev, beds=[BED])
+    lying = lambda t: Pose(fallen=True, torso_deg=20.0, t=t, lower_body=legs)
+    t = run(tr, "a", t, 30.0, DOWN, ev, beds=[BED], pose=lying)
+    ev += tr.observe("a", t, MID, pose=Pose(fallen=False, torso_deg=30.0, t=t, lower_body=legs), beds=[BED])
+    run(tr, "a", round(t + DT, 3), t + 20.0, DOWN, ev, beds=[BED], pose=lying)
+    assert ev == []

@@ -29,7 +29,8 @@ dataclass defaults in those files; desired state does not change them.
 
 - Pose every 0.5 s per watched person, every frame while a fall candidate, every 2 s after 10 s without change.
 - "Down" = torso ≤ 45° from horizontal, or box wider than tall (w/h ≥ 1.0) when the torso is not visible; an
-  undetermined pose counts as neither up nor down.
+  undetermined pose counts as neither up nor down. "Upright" needs positive evidence: not fallen and torso ≥ 75°
+  (a not-fallen pose with a lying torso is neither).
 - `fall_detected` after **3 s** down (`stay_down_s`), when the pose itself shows down (or the box is on the ground)
   or the person was upright in the last 8 s; time only adds up between observations at most 1 s apart (a missed
   second never counts as "down").
@@ -44,8 +45,9 @@ dataclass defaults in those files; desired state does not change them.
 - `fall_recovered` after 2 s upright, only for an episode whose `fall_detected` was accepted by delivery; then a
   60 s cooldown for that person.
 - Lost track: the box is searched (pad 0.5) every 0.5 s for 10 s; a pose found there counts. A new track is
-  re-attached to an open episode when IoU ≥ 0.5 with the last box (unique) or its centre is within one box height,
-  within 120 s. After 120 s unseen the episode closes without an event.
+  re-attached to an open episode when it is itself down (w/h ≥ 0.85; a standing person never takes over an
+  episode) and IoU ≥ 0.5 with the last box (unique) or its centre is within one box height, within 120 s; the 2 s
+  upright count starts from zero after re-attach. After 120 s unseen the episode closes without an event.
 - Tracking loss or occlusion is never a recovery.
 - While anyone is watched, the camera's motion gate is held awake (header slot 110) so no frame is skipped.
 

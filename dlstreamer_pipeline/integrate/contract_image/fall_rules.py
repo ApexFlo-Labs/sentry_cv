@@ -7,7 +7,7 @@ V8 presence id. Changes against the sample:
   - a pose whose shoulders or hips are not visible (fallen None) is no pose: it never makes the person upright;
   - bed zones are context, not silencing: quiet only for a slow lie-down with the lower body inside a bed polygon;
   - episodes: one fall_detected, then one fall_recovered after 2 s upright, only from an observation; a lost subject is
-    never recovered; a new track at the same spot continues the episode (reattach); 120 s unseen closes it silently.
+    never recovered; a new track at the same spot that is itself down continues the episode (reattach; never a standing person); 120 s unseen closes it silently.
 Standard library only.
 """
 from __future__ import annotations
@@ -126,7 +126,7 @@ class FallTracker:
         on_ground = pose_recent and p.torso_deg < c.ground_torso_deg and aspect >= c.ground_aspect
         if pose_recent:
             down = bool(p.fallen) or on_ground
-            upright = not down
+            upright = not down and p.torso_deg >= c.ground_torso_deg  # positive evidence only (lying torso: neither)
         else:
             upright = aspect <= c.upright_aspect
             down = aspect >= c.down_aspect or h <= c.height_collapse_frac * st["standing_h"]
@@ -209,6 +209,8 @@ class FallTracker:
     def reattach(self, subject, t, box) -> str | None:
         if subject in self._s:
             return None
+        if (float(box[2]) - float(box[0])) / max(1.0, float(box[3]) - float(box[1])) < self.c.down_aspect:
+            return None  # only a new track that is itself down continues an episode (a standing visitor never does)
         h = max(1.0, float(box[3]) - float(box[1]))
         cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
         found = []
@@ -222,7 +224,7 @@ class FallTracker:
         if len(found) != 1:
             return None
         st = self._s.pop(found[0])
-        st["last_t"] = None
+        st["last_t"], st["prev_upright"], st["up_acc"] = None, False, 0.0  # recovery restarts from zero after the gap
         self._s[subject] = st
         return found[0]
 
