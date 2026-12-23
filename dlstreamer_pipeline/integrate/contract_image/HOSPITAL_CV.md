@@ -42,7 +42,8 @@ dataclass defaults in those files; desired state does not change them.
 - Not a fall (intentional): a slow, controlled descent (more than 1 s) without lying flat (torso ≥ 45°), or a person
   voted `staff` going down slowly without lying flat (kneeling, bed-side care). This guard ends once the person
   has not moved for 3 s: still and down is reported either way.
-- `fall_recovered` after 2 s upright, only for an episode whose `fall_detected` was accepted by delivery; then a
+- `fall_recovered` after 2 s upright, only for an episode whose `fall_detected` was accepted by delivery (the
+  delivery side holds the recovery until that detection is acknowledged, and drops it if the detection failed); then a
   60 s cooldown for that person.
 - Lost track: the box is searched (pad 0.5) every 0.5 s for 10 s; a lying pose found there counts as down time
   (searches 0.5 s apart add up); an upright pose found there only breaks the count, never recovers. A new track is

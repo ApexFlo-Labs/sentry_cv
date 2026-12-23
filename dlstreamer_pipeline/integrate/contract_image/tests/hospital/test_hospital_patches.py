@@ -96,3 +96,41 @@ def test_leftover_drain_cannot_fail_a_live_add(tree):
 def test_server_replies_with_pose_rows(tree):
     src = (tree / "integrate/model_server.py").read_text()
     assert "hos_models.SERVER_OUTPUT[" in src
+
+
+def _handoff(tree):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("handoff_hos", tree / "integrate/v8code/pipeline/sentinel_v8_handoff.py")
+    mod = importlib.util.module_from_spec(spec)
+    import sys
+    sys.modules["handoff_hos"] = mod  # dataclasses look the module up by name
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _req(kind, episode):
+    return {"manifest": {"observation": {"event_type": kind, "fall_episode_id": episode}}}
+
+
+def test_recovery_waits_for_its_detection_and_drops_if_it_failed(tree):
+    """Final review I8: a fall_recovered goes to the Delivery Agent only after its fall_detected was acknowledged
+    (durable/duplicate); if that detection failed, the recovery is dropped (no orphan recovery)."""
+    import threading
+    mod = _handoff(tree)
+    src = (tree / "integrate/v8code/pipeline/sentinel_v8_handoff.py").read_text()
+    for needle in ("FALL_ORDER.admitted(request)", "FALL_ORDER.release(retained.request", "FALL_ORDER.finished(retained.request"):
+        assert needle in src, needle
+    order = mod.FallOrder(wait_s=2.0)
+    order.admitted(_req("fall_detected", "e1"))
+    got = []
+    t = threading.Thread(target=lambda: got.append(order.release(_req("fall_recovered", "e1"))))
+    t.start()
+    t.join(0.2)
+    assert got == []                                   # held while the detection is in flight
+    order.finished(_req("fall_detected", "e1"), False)  # the detection failed
+    t.join(2.0)
+    assert got == [False]
+    order.admitted(_req("fall_detected", "e2"))
+    order.finished(_req("fall_detected", "e2"), True)
+    assert order.release(_req("fall_recovered", "e2")) is True
+    assert order.release(_req("person_feature_sample", None)) is True

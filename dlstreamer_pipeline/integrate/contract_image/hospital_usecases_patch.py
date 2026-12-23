@@ -90,7 +90,59 @@ WORKER = [(
 # Part 4 (sentinel_v8_handoff.py): fall events are critical deliveries, as fire was.
 DELIVERY = [(
     'CRITICAL_EVENTS = {"fire_smoke_suspected", "fire_smoke_cleared"}',
-    'CRITICAL_EVENTS = {"fire_smoke_suspected", "fire_smoke_cleared", "fall_detected", "fall_recovered"}  # hospital_usecases_patch.py')]
+    'CRITICAL_EVENTS = {"fire_smoke_suspected", "fire_smoke_cleared", "fall_detected", "fall_recovered"}  # hospital_usecases_patch.py'), (
+    # final review I8: a fall_recovered is delivered only after its fall_detected was acknowledged by the Delivery
+    # Agent (durable/duplicate); if that detection failed, the recovery is dropped (never an orphan recovery).
+    "MAX_IN_FLIGHT = 4\n",
+    "MAX_IN_FLIGHT = 4\n"
+    "\n\n"
+    "class FallOrder:  # hospital_usecases_patch.py (final review I8)\n"
+    "    def __init__(self, wait_s=120.0):\n"
+    "        self.cv, self.wait_s = threading.Condition(), wait_s\n"
+    "        self.pending, self.failed = set(), set()\n"
+    "\n"
+    "    @staticmethod\n"
+    "    def _fall(request):\n"
+    "        obs = (request.get(\"manifest\") or {}).get(\"observation\") or {}\n"
+    "        return obs.get(\"event_type\"), obs.get(\"fall_episode_id\")\n"
+    "\n"
+    "    def admitted(self, request):\n"
+    "        kind, episode = self._fall(request)\n"
+    "        if kind == \"fall_detected\" and episode:\n"
+    "            with self.cv:\n"
+    "                self.pending.add(episode)\n"
+    "\n"
+    "    def release(self, request):\n"
+    "        kind, episode = self._fall(request)\n"
+    "        if kind != \"fall_recovered\" or not episode:\n"
+    "            return True\n"
+    "        with self.cv:\n"
+    "            self.cv.wait_for(lambda: episode not in self.pending, timeout=self.wait_s)\n"
+    "            return episode not in self.pending and episode not in self.failed\n"
+    "\n"
+    "    def finished(self, request, ok):\n"
+    "        kind, episode = self._fall(request)\n"
+    "        if kind == \"fall_detected\" and episode:\n"
+    "            with self.cv:\n"
+    "                self.pending.discard(episode)\n"
+    "                if not ok:\n"
+    "                    self.failed.add(episode)\n"
+    "                self.cv.notify_all()\n"
+    "\n"
+    "\n"
+    "FALL_ORDER = FallOrder()\n"), (
+    "            self.counters[\"admitted\"] += 1\n",
+    "            self.counters[\"admitted\"] += 1\n"
+    "            FALL_ORDER.admitted(request)  # hospital_usecases_patch.py (final review I8)\n"), (
+    "                outcome = self._deliver(retained.request)\n",
+    "                if not FALL_ORDER.release(retained.request):  # hospital_usecases_patch.py: its detection failed\n"
+    "                    raise RuntimeError(\"fall_recovered dropped: its fall_detected was not delivered\")\n"
+    "                outcome = self._deliver(retained.request)\n"), (
+    "                if completion is not None:\n"
+    "                    completion.set_result(result)\n",
+    "                FALL_ORDER.finished(retained.request, result[\"ok\"])  # hospital_usecases_patch.py (final review I8)\n"
+    "                if completion is not None:\n"
+    "                    completion.set_result(result)\n")]
 
 # Part 5 (integrate9.py): the motion gate gets the camera's hold slot as soon as the shared header exists (at start
 # and for a branch built live; a reused idle branch keeps its header and its pointer).
