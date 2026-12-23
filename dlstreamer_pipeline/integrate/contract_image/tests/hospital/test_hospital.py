@@ -294,3 +294,15 @@ def test_lost_person_found_upright_by_search_never_recovers():
         rig.frame_at(round(t, 3), {})
         t += DT
     assert rig.events("fall_recovered") == []
+
+
+def test_role_follows_the_current_frame_position():
+    """Final review I10: V8 builds a person's events before Hospital.step; the rules call note_point with the current
+    position first, so a person who just left the staff area gets no role on that same frame's events."""
+    rig = Rig([staff_binding("geometry", ["z"])], {"z": {"id": "z", "poly": LEFT}})
+    rig.run(0, 1.0, {1: (100, 100, 160, 400)})
+    assert rig.h.role_fields("p1") == {"role": "unknown"}
+    rig.h.note_point("p1", (1530 / W, 400 / H))     # this frame: already in the right half
+    assert rig.h.role_fields("p1") == {}
+    rig.h.note_point("p1", (130 / W, 400 / H))
+    assert rig.h.role_fields("p1") == {"role": "unknown"}

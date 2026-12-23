@@ -48,6 +48,7 @@ def test_usecases_patch_applies_once(tree):
     i = tree / "integrate"
     ev = (i / "v8code/pipeline/v8_events.py").read_text()
     assert "self._hospital.role_fields(" in ev and "self._hospital.step(packet" in ev
+    assert ev.index('self._hospital.note_point(state["id"], point)') < ev.index('self._zones(packet, state, containing')
     worker = (i / "event_worker_shm.py").read_text()
     for needle in ("hos_worker = _hw.HosWorker(", "hospital.reconfigure(v8.bindings, v8.zones)", "H[110] = int(until * 1e9)",
                    'packet.analytics_state["pts"] = pts', "hos_worker.stop()", '"hos_crop_gone"]'):

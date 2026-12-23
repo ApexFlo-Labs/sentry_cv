@@ -124,6 +124,12 @@ class Hospital:
         role, confidence = self.staff.role(presence_id)
         return {"role": role} if confidence is None else {"role": role, "role_confidence": round(float(confidence), 4)}
 
+    def note_point(self, presence_id, point) -> None:
+        """Final review I10: V8's rules call this with the person's current (normalized) bottom-centre before they
+        build that person's events, so role_fields reflects this frame's staff-area membership, not the last one."""
+        if self.active and self.staff_bindings and presence_id is not None:
+            self.in_staff[presence_id] = any(self._contains(b, point) for b in self.staff_bindings)
+
     def _job(self, kind, subject, pts, now, box, width, height, pad=0.10):
         self.w.submit(HosJob(kind=kind, subject=subject, pts=pts, t=now, box=tuple(box), generation=self.generation,
                              frame_size=(width, height), pad=pad))

@@ -36,7 +36,11 @@ RULES = [(
     '        if getattr(self, "_hospital", None) is not None and self._hospital.active:  # hospital_usecases_patch.py\n'
     '            with self._measure("hospital.policy"):\n'
     '                self._hospital.step(packet, [d for d in detections if d.class_name == "pedestrian"], now, frame_id)\n'
-    '        with self._measure("presence.loss_recovery"):\n')]
+    '        with self._measure("presence.loss_recovery"):\n'), (
+    '            containing = {identifier for identifier, zone in self.zones.items() if inside(point, zone["poly"])}\n',
+    '            containing = {identifier for identifier, zone in self.zones.items() if inside(point, zone["poly"])}\n'
+    '            if kind == "person" and getattr(self, "_hospital", None) is not None and self._hospital.active:\n'
+    '                self._hospital.note_point(state["id"], point)  # hospital_usecases_patch.py: this frame\'s staff area\n')]
 
 # Part 3 (event_worker_shm.py): the camera's HosWorker on its "#hos" line, Hospital attached to her V8 pipeline,
 # live reconfigure, the current frame and its pts for evidence and crops, the motion-gate hold (header slot 110,
