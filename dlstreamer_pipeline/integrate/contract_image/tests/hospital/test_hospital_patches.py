@@ -69,6 +69,6 @@ def test_fire_model_gone(tree):
     assert "smoke_fire.xml" not in src and "fire_rgb_model_proc" not in src
     assert "identity name=fdet{n} silent=true" in src
     assert "or fire < 1.5" not in src
-    assert not list((tree / "group_ingest/models").glob("smoke_fire.*"))
+    assert not list(tree.rglob("smoke_fire*"))  # no fire model or model-proc anywhere in the image tree
     crit = (tree / "integrate/v8code/pipeline/sentinel_v8_handoff.py").read_text()
     assert 'CRITICAL_EVENTS = {"fall_detected", "fall_recovered"}' in crit

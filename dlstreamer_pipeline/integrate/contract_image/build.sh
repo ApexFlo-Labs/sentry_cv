@@ -42,6 +42,7 @@ mkdir -p "$R/integrate" "$R/group_ingest/secmodels"
 cp -r "$C/edge_app" "$R/group_ingest/edge_app"
 # V9-hos: no smoke_fire model (fire/smoke removed; hospital_fire_off_patch.py)
 for d in traffic-v11 surveillance scene; do cp -r "$C/models/$d" "$R/group_ingest/secmodels/"; done
+find "$R/group_ingest" -name "smoke_fire*" -delete   # V9-hos: no fire/smoke model or model-proc in the image
 ln -s /tmp/sentinel/ov_cache "$R/ov_cache"           # her OpenVINO cache path -> writable /tmp/sentinel
 sed -i "s#/home/admin1/chandana_optimization#/opt/dls-integrate/home/chandana_optimization#g" "$R/group_ingest/app/test_nomux.json"
 mkdir -p "$R/integrate/models/hospital"   # V9-hos: pose + staff models (pinned, from HOS_MODELS)
