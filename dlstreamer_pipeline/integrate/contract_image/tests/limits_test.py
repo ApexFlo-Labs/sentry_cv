@@ -74,7 +74,8 @@ def main():
         subprocess.run(["podman", "run", "-d", "--name", NAME, "--network=host", "--read-only", "--read-only-tmpfs=false", "--tmpfs", "/dev/shm:rw,size=64m,mode=1777", "--cpus", os.getenv("CPUS", "12"), "--memory", os.getenv("MEMORY_LIMIT", "14g"), "--pids-limit", os.getenv("PIDS_LIMIT", "2048"),
                         "--tmpfs", "/tmp/sentinel:rw,size=4g,mode=1777", "--tmpfs", "/plans:rw,size=64m,mode=1777",
                         "--device", "/dev/dri", "--device", "/dev/accel/accel0", "--group-add", "keep-groups",
-                        "-e", f"APEX_API_PORT={PORT}", "-v", f"{OUT / 'config'}:/configs:ro",
+                        "-e", f"APEX_API_PORT={PORT}", *[x for kv in os.getenv("EXTRA_ENV", "").split() for x in ("-e", kv)],  # e.g. HOS_DEBUG=1
+                        "-v", f"{OUT / 'config'}:/configs:ro",
                         "-v", f"{OUT / 'secrets'}:/run/secrets/sentinel/cameras:ro", "-v", f"{OUT / 'delivery'}:/run/sentinel-delivery",
                         IMAGE], check=True, capture_output=True)
         t0 = time.time()

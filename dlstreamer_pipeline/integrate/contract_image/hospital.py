@@ -13,6 +13,7 @@ the staff binding changed.
 """
 from __future__ import annotations
 
+import os
 import time
 from datetime import datetime, timezone
 
@@ -26,7 +27,8 @@ STILL_AFTER_S = 10.0
 SEARCH_EVERY_S = 0.5      # lost candidate / open episode: pose around the last box
 SEARCH_FOR_S = 10.0
 WIDE_PAD = 2.0            # pose crop pad after an unknown pose (box holds only part of the body, e.g. legs)
-WIDE_FOR_S = 10.0         # wide crops for this long after the last unknown pose (known pose from a normal crop: off)
+WIDE_FOR_S = 10.0
+DEBUG = os.getenv("HOS_DEBUG") == "1"         # wide crops for this long after the last unknown pose (known pose from a normal crop: off)
 STAFF_JOB_GAP_S = 1.0
 STAFF_FORGET_S = 300.0
 
@@ -75,6 +77,7 @@ class Hospital:
         self.fall.close_all()
         self.poses, self.pose_job_at, self.still, self.cand_frame, self.lost = {}, {}, {}, {}, {}
         self.wide_until = {}
+        self._debug_at = -1e18
         self.subject_info, self.accepted = {}, set()
 
     def _signature(self, bindings, zones):
@@ -225,6 +228,14 @@ class Hospital:
                           pad=WIDE_PAD if self.wide_until.get(subject, -1e18) > now else 0.5)
         if watched:
             self.hold_fn(self.clock() + 1.0)
+        if DEBUG and now - self._debug_at >= 1.0:  # HOS_DEBUG=1 (diagnosis only): per-person fall state once a second
+            self._debug_at = now
+            for subject, st in list(self.fall._s.items()):
+                pose = st.get("pose")
+                print(f"hos debug {now:.1f} {subject[:8]} box {[int(v) for v in (st['box'] or ())]} "
+                      f"seen {subject in seen} pose {None if pose is None else (pose.fallen, round(pose.torso_deg))} "
+                      f"down_acc {st['down_acc']:.1f} episode {st['episode'] is not None} "
+                      f"wide {self.wide_until.get(subject, 0) > now} candidate {self.fall.is_candidate(subject)}", flush=True)
         self.fall.tick(now)
         alive = set(self.fall.subjects())
         for table in (self.poses, self.pose_job_at, self.still, self.cand_frame, self.lost, self.subject_info,

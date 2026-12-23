@@ -33,7 +33,7 @@ PASS = ["CAMERAS_FILE", "APEXFABRIC_CAMERA_READY_DIR", "APEXFABRIC_WORKER_STOP_F
         # scene windows (scene_windows.py; user decisions 2026-12-01), off unless SCENE_WINDOWS=1
         "SCENE_WINDOWS", "SCENE_WINDOW_S", "SCENE_FPS", "SCENE_SIGLIP_N", "SCENE_SLOTS", "SCENE_ACTION", "SCENE_ACTION_DEVICE", "SCENE_HEIGHT", "SCENE_QUIET_S",
         "SCENE_CHANGE", "SCENE_CHANGE_PIXEL", "SCENE_CHANGE_AREA", "SCENE_CLIPS", "SCENE_CLIP_RULE", "SCENE_CLIP_SIM", "SCENE_CLIP_ACTION", "SCENE_CLIP_MAX_GAP_S", "SCENE_SETTLE",
-        "FALL_POSE_DEVICE", "STAFF_DEVICE",  # V9-hos: hospital models on GPU or NPU (default MODEL_SERVER_DEVICE)
+        "FALL_POSE_DEVICE", "STAFF_DEVICE", "HOS_DEBUG",  # V9-hos: hospital models on GPU or NPU (default MODEL_SERVER_DEVICE)
         "USECASE_GATES"]  # use-case gates (usecase_gates.py), on unless 0  # MOTION_GATE=0: motion gate off (test)  # OCR_PREPROC: OCR crop preparation (orig_pixels_patch.py)
 # DL Streamer 2026.2 setup_dls_env.sh (Ubuntu branch), as her runs sourced it
 DLS = {
