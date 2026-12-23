@@ -38,6 +38,7 @@ class HosResult:
     staff_prob: float | None = None
     frame_box: tuple | None = None
     searched: bool = field(default=False)
+    pad: float = 0.10         # crop pad of the request (hospital.WIDE_PAD: wide crop after an unknown pose)
 
 
 COUNTERS = ("pose_req", "pose_skipped", "staff_req", "staff_skipped", "dropped", "stale", "crop_gone", "errors")
@@ -151,12 +152,12 @@ class HosWorker(threading.Thread):
             cands.append((b, score, k))
         match = hm.best_match(cands, job.box, min_iou=0.1 if job.pad > 0.2 else 0.3)
         if match is None:
-            return HosResult("fall_pose", job.subject, job.t, job.generation, searched=job.pad > 0.2)
+            return HosResult("fall_pose", job.subject, job.t, job.generation, searched=job.pad > 0.2, pad=job.pad)
         box, _, kp = match
         fallen, deg = hm.torso_fallen(kp)
         return HosResult("fall_pose", job.subject, job.t, job.generation,
                          pose=Pose(fallen=fallen, torso_deg=float(deg), t=job.t, lower_body=hm.lower_body(kp)),
-                         frame_box=tuple(float(v) for v in box), searched=job.pad > 0.2)
+                         frame_box=tuple(float(v) for v in box), searched=job.pad > 0.2, pad=job.pad)
 
 
 def remote_factory(name, requests, response):

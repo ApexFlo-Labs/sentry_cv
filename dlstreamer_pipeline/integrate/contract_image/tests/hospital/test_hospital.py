@@ -306,3 +306,22 @@ def test_role_follows_the_current_frame_position():
     assert rig.h.role_fields("p1") == {}
     rig.h.note_point("p1", (130 / W, 400 / H))
     assert rig.h.role_fields("p1") == {"role": "unknown"}
+
+
+def test_unknown_pose_widens_the_next_crop():
+    """Real fall clip (fall-04): a box holding only the legs gives a pose without shoulders/hips (unknown). The next
+    pose crops for that person are wide (WIDE_PAD) so the whole body is seen; a known pose goes back to normal."""
+    from fall_rules import Pose
+    from hospital import WIDE_PAD
+    rig = Rig([fall_binding()])
+    t = rig.run(0, 1.0, {1: UP})
+    rig.w.queued.append(HosResult("fall_pose", "p1", t, rig.w.generation, pose=Pose(None, 90.0, t), frame_box=UP))
+    rig.w.jobs.clear()
+    t = rig.run(t, t + 1.0, {1: UP})
+    pads = [j.pad for j in rig.w.jobs if j.kind == "fall_pose"]
+    assert pads and all(p == WIDE_PAD for p in pads)
+    rig.w.queued.append(HosResult("fall_pose", "p1", t, rig.w.generation, pose=Pose(False, 85.0, t), frame_box=UP))
+    rig.w.jobs.clear()
+    rig.run(t, t + 1.0, {1: UP})
+    pads = [j.pad for j in rig.w.jobs if j.kind == "fall_pose"]
+    assert pads and all(p == 0.10 for p in pads)

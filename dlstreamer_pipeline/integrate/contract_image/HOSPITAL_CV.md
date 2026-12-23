@@ -28,6 +28,8 @@ dataclass defaults in those files; desired state does not change them.
 ## Fall decision (`FallTracker`)
 
 - Pose every 0.5 s per watched person, every frame while a fall candidate, every 2 s after 10 s without change.
+  If a crop gives no torso (the detector boxed only part of the body, e.g. the legs of a lying person), the next
+  crops of that person are wide (pad 2.0) for 10 s and the skeleton covering >= 70 % of the box is used.
 - "Down" = torso ≤ 45° from horizontal, or box wider than tall (w/h ≥ 1.0) when the torso is not visible; an
   undetermined pose counts as neither up nor down. "Upright" needs positive evidence: not fallen and torso ≥ 75°
   (a not-fallen pose with a lying torso is neither).

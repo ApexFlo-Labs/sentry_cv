@@ -191,3 +191,13 @@ def test_skip_reply_to_a_closed_line_never_raises():
 
     import contextlib
     assert hm.submit_or_skip(Busy(), contextlib.nullcontext(), None, ("cam", 7), reply) is False
+
+
+def test_best_match_takes_a_skeleton_that_covers_a_partial_box():
+    """Real fall clip (fall-04): the detector boxed only the legs of a lying man. A wide pose crop finds his whole
+    body; its box has low IoU with the legs box but covers it, so it is the match."""
+    legs = (873, 760, 1149, 1077)
+    body = ((300, 700, 1180, 1080), 0.8, np.zeros(51))
+    other = ((1300, 300, 1500, 900), 0.9, np.zeros(51))
+    assert hm.best_match([other, body], legs) is body
+    assert hm.best_match([other], legs) is None

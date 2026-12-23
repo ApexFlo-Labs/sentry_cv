@@ -98,13 +98,26 @@ def to_frame(xyxy, kpts, origin, scale, pad_x, pad_y):
     return b, k
 
 
-def best_match(cands, tracked_box, min_iou=0.3):
+def best_match(cands, tracked_box, min_iou=0.3, min_cover=0.7):
+    """The skeleton of the tracked person: best IoU >= min_iou; else (the detector boxed only part of the body, e.g.
+    the legs of a lying person - fall-04 clip) the skeleton whose box covers >= min_cover of the tracked box."""
     if not cands:
         return None
     tb = np.asarray(tracked_box, dtype=np.float32)
     scores = [float(_iou_one(tb, np.asarray(c[0], dtype=np.float32)[None])[0]) for c in cands]
     i = int(np.argmax(scores))
-    return cands[i] if scores[i] >= min_iou else None
+    if scores[i] >= min_iou:
+        return cands[i]
+    area = max(1e-6, float((tb[2] - tb[0]) * (tb[3] - tb[1])))
+
+    def cover(c):
+        b = c[0]
+        w = max(0.0, min(tb[2], b[2]) - max(tb[0], b[0]))
+        h = max(0.0, min(tb[3], b[3]) - max(tb[1], b[1]))
+        return w * h / area
+    covers = [cover(c) for c in cands]
+    j = int(np.argmax(covers))
+    return cands[j] if covers[j] >= min_cover else None
 
 
 def torso_fallen(kpts):

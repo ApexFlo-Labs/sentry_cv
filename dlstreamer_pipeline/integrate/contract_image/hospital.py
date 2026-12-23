@@ -25,6 +25,8 @@ POSE_STILL_EVERY_S = 2.0  # upright and still for more than STILL_AFTER_S
 STILL_AFTER_S = 10.0
 SEARCH_EVERY_S = 0.5      # lost candidate / open episode: pose around the last box
 SEARCH_FOR_S = 10.0
+WIDE_PAD = 2.0            # pose crop pad after an unknown pose (box holds only part of the body, e.g. legs)
+WIDE_FOR_S = 10.0         # wide crops for this long after the last unknown pose (known pose from a normal crop: off)
 STAFF_JOB_GAP_S = 1.0
 STAFF_FORGET_S = 300.0
 
@@ -72,6 +74,7 @@ class Hospital:
     def _reset_fall(self):
         self.fall.close_all()
         self.poses, self.pose_job_at, self.still, self.cand_frame, self.lost = {}, {}, {}, {}, {}
+        self.wide_until = {}
         self.subject_info, self.accepted = {}, set()
 
     def _signature(self, bindings, zones):
@@ -146,6 +149,10 @@ class Hospital:
                 self.staff.add(r.subject, r.t, r.staff_prob)
             else:
                 self.poses[r.subject] = r
+                if r.pose is None or r.pose.fallen is None:  # no torso in the crop: widen the next crops
+                    self.wide_until[r.subject] = now + WIDE_FOR_S
+                elif r.pad < WIDE_PAD:  # a known pose from a normal crop: normal crops again
+                    self.wide_until.pop(r.subject, None)
         watched = False
         seen = set()
         for d in detections:
@@ -214,12 +221,14 @@ class Hospital:
             # between searches nothing is called: observe() itself counts no gap longer than max_gap_s (1 s)
             if r is None and searching and now - lost["search"] >= SEARCH_EVERY_S - 1e-9:
                 lost["search"] = now
-                self._job("fall_pose", subject, pts, now, self.fall.last_box(subject), width, height, pad=0.5)
+                self._job("fall_pose", subject, pts, now, self.fall.last_box(subject), width, height,
+                          pad=WIDE_PAD if self.wide_until.get(subject, -1e18) > now else 0.5)
         if watched:
             self.hold_fn(self.clock() + 1.0)
         self.fall.tick(now)
         alive = set(self.fall.subjects())
-        for table in (self.poses, self.pose_job_at, self.still, self.cand_frame, self.lost, self.subject_info):
+        for table in (self.poses, self.pose_job_at, self.still, self.cand_frame, self.lost, self.subject_info,
+                      self.wide_until):
             for subject in [s for s in table if s not in alive]:
                 del table[subject]
         for subject in [s for s, t in self.staff_seen.items() if now - t > STAFF_FORGET_S]:
@@ -248,7 +257,8 @@ class Hospital:
             due = now - last >= POSE_EVERY_S - 1e-9
         if due and pts is not None:
             self.pose_job_at[subject] = now
-            self._job("fall_pose", subject, pts, now, box, width, height)
+            self._job("fall_pose", subject, pts, now, box, width, height,
+                      pad=WIDE_PAD if self.wide_until.get(subject, -1e18) > now else 0.10)
 
     def _evidence(self, event, frame_id, now, subject):
         """The full frame of this observation; if the engine no longer holds it (lazy pixels mark it _pixels_gone),
