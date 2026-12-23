@@ -51,6 +51,7 @@ class HosWorker(threading.Thread):
         self.jobs = collections.deque()
         self.out = collections.deque()
         self.cv = threading.Condition()
+        self.crop_lock = threading.Lock()  # final review I7: held while a crop reads the camera's frame memory
         self.generation = 0
         self.running = True
         self.counters = dict.fromkeys(COUNTERS, 0)
@@ -88,6 +89,8 @@ class HosWorker(threading.Thread):
             self.cv.notify()
         if self.is_alive() and threading.current_thread() is not self:
             self.join(timeout)
+            with self.crop_lock:  # final review I7: a crop in progress ends before the caller unmaps frame memory
+                pass              # (the model-reply wait is not waited for: it touches no frame memory)
 
     def run(self):
         while True:
@@ -117,10 +120,17 @@ class HosWorker(threading.Thread):
         if x2 - x1 < 2 or y2 - y1 < 2:
             self.counters["crop_gone"] += 1
             return None
-        crop = self.crop_fn(job.pts, x1, y1, x2, y2)
+        with self.crop_lock:
+            if not self.running:  # stopped: no crop starts once stop() was called
+                return None
+            crop = self.crop_fn(job.pts, x1, y1, x2, y2)
         if crop is None or crop.size == 0:
             self.counters["crop_gone"] += 1
             return None
+        with self.cv:  # final review I6: the last admission check, after the crop (turned off meanwhile -> no request)
+            if job.generation != self.generation or not self.running:
+                self.counters["stale"] += 1
+                return None
         if job.kind == "staff":
             self.counters["staff_req"] += 1
             logits = self.remotes["staff"](hm.staff_input(crop))

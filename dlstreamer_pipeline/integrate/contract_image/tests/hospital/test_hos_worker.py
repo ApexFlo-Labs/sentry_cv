@@ -169,3 +169,43 @@ def test_drain_never_blocks_on_a_private_reply_line():
     t.join(2.0)
     assert done == [0]
     writer.close()
+
+
+def test_no_request_after_live_disable_during_crop():
+    """Final review I6: a crop in progress when fall/staff is turned off must not send its request afterwards."""
+    calls, w_box = [], []
+
+    def crop(pts, x1, y1, x2, y2):
+        w_box[0].set_generation(1)  # the rules thread turns the use case off while this crop is being cut
+        return np.zeros((y2 - y1, x2 - x1, 3), np.uint8)
+
+    def remote(kind):
+        return lambda tensor: calls.append(kind) or np.array([[0.0, 2.0]])
+    w = HosWorker("cam", remote, crop)
+    w_box.append(w)
+    w.start()
+    w.submit(job(kind="staff", gen=0))
+    assert wait_for(lambda: w.counters["stale"] >= 1)
+    w.stop()
+    assert calls == []
+
+
+def test_stop_waits_for_a_crop_in_progress():
+    """Final review I7: stop() returns only after any crop reading frame memory is over (the caller unmaps it next),
+    even past its timeout; no crop starts after stop()."""
+    inside, finished = threading.Event(), []
+
+    def crop(pts, x1, y1, x2, y2):
+        inside.set()
+        time.sleep(0.4)
+        finished.append(True)
+        return np.zeros((y2 - y1, x2 - x1, 3), np.uint8)
+    w = worker(crop=crop)
+    w.submit(job())
+    assert inside.wait(2)
+    w.stop(timeout=0.05)
+    assert finished == [True]
+    n = len(finished)
+    w.submit(job())
+    time.sleep(0.2)
+    assert len(finished) == n
