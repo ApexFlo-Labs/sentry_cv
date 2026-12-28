@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import time
+import uuid
 from datetime import datetime, timezone
 
 from fall_rules import FallConfig, FallTracker
@@ -32,6 +33,8 @@ DEBUG = os.getenv("HOS_DEBUG") == "1"         # wide crops for this long after t
 STAFF_JOB_GAP_S = 1.0
 JOIN_EARLY_S = 0.25       # a pose check this close to due joins a frame that is read anyway (at most half its interval)
 STAFF_FORGET_S = 300.0
+SWEEP_EVERY_S = 0.5       # fall camera with nobody tracked: pose on the full frame (bed-fall clip 2026-12-28)
+SWEEP_FORGET_S = 10.0     # a swept person not found again for this long, and not down: forgotten
 
 
 def utc(value: float) -> str:  # as v8_events.utc
@@ -81,6 +84,11 @@ class Hospital:
         self.wide_until = {}
         self._debug_at = -1e18
         self.subject_info, self.accepted = {}, set()
+        self._new_sweep()
+
+    def _new_sweep(self):
+        """Pose sweep subject: its own presence id (uuid) and track id; the detector never tracked this person."""
+        self.sweep_subject, self.sweep_at, self.sweep_seen = str(uuid.uuid4()), -1e18, None
 
     def _signature(self, bindings, zones):
         sig = []
@@ -185,6 +193,8 @@ class Hospital:
             seen.add(subject)
             if subject not in self.fall.subjects():
                 old = self.fall.reattach(subject, now, box)
+                if old is not None and old == self.sweep_subject:
+                    self._new_sweep()  # the detector now tracks the swept person: its episode moved to the track
                 if old is not None:
                     for table in (self.cand_frame, self.lost, self.poses, self.pose_job_at, self.still):
                         if old in table:
@@ -205,6 +215,8 @@ class Hospital:
             self.lost.pop(subject, None)
             self._emit(events, now, frame_id, width, height)
             self._schedule_pose(subject, box, now, candidate, pts, width, height)
+        if self.fall_bindings:
+            watched = self._sweep(now, pts, width, height, frame_id, watched, seen) or watched
         for subject in self.fall.subjects():
             if subject in seen:
                 continue
@@ -251,6 +263,50 @@ class Hospital:
             self.staff.drop(subject)
             for table in (self.staff_seen, self.in_staff, self.staff_job_at):
                 table.pop(subject, None)
+
+    def _sweep(self, now, pts, width, height, frame_id, tracked, seen) -> bool:
+        """The shared detector may see no one (a person lying, close to the camera, half behind a bed): with nobody
+        tracked in a fall area, pose looks at the full frame; the person found is followed with crops around their box
+        (pad 0.5, like the lost search). A swept person who is down is searched there even when others are tracked;
+        not finding them is never a recovery. Returns True while the swept person is watched (motion gate held)."""
+        s = self.sweep_subject
+        seen.add(s)  # never handled by the lost-person loop
+        r = self.poses.pop(s, None)
+        if r is not None and r.pose is not None and r.frame_box is not None:
+            box = r.frame_box
+            point = ((box[0] + box[2]) / (2 * width), box[3] / height)
+            binding = next((b for b in self.fall_bindings if self._contains(b, point)), None)
+            if binding is not None:
+                self.subject_info[s] = (f"pose-{s[:8]}", binding)
+                self.sweep_seen = now
+                events = self.fall.observe(s, now, box, r.pose, None, self._beds(binding, width, height))
+                if self.fall.is_candidate(s) and s not in self.cand_frame:
+                    frame = self.frame_fn()
+                    if frame is not None and getattr(frame, "size", 0):
+                        self.cand_frame[s] = (frame.copy(), frame_id, now)
+                self._emit(events, now, frame_id, width, height)
+            else:
+                self.fall.missing(s, now)
+        elif r is not None:
+            self.fall.missing(s, now)  # nobody found: the gap breaks continuity, never a recovery
+        down = self.fall.is_candidate(s) or self.fall.open_episode(s) is not None
+        known = self.fall.last_box(s) is not None
+        if known and not down and (self.sweep_seen is None or now - self.sweep_seen >= SWEEP_FORGET_S - 1e-9):
+            self.fall.close(s)
+            self.cand_frame.pop(s, None)
+            self._new_sweep()
+            s, known = self.sweep_subject, False
+            seen.add(s)
+        if pts is None or (tracked and not down) or now - self.sweep_at < SWEEP_EVERY_S - 1e-9:
+            return down or (known and not tracked)
+        self.sweep_at = now
+        if known:
+            self._job("fall_pose", s, pts, now, self.fall.last_box(s), width, height, pad=0.5)
+        else:
+            self._reading = True
+            self.w.submit(HosJob(kind="fall_pose", subject=s, pts=pts, t=now, box=(0, 0, width, height),
+                                 generation=self.generation, frame_size=(width, height), pad=0.0, sweep=True))
+        return down or known
 
     def _schedule_pose(self, subject, box, now, candidate, pts, width, height):
         h = max(1.0, box[3] - box[1])

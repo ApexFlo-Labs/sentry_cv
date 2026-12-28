@@ -265,3 +265,23 @@ def test_frame_gone_drops_every_job_of_that_frame():
     w.submit(b)
     assert w._take_frame_crops() == []
     assert w.counters["crop_gone"] == 2
+
+
+def two_people_pose_output():
+    out = synthetic_pose_output()
+    out[0, 0:5, 200] = (420, 300, 60, 120, 0.5)          # a second, less sure person elsewhere
+    for k, (x, y) in {5: (405, 260), 6: (435, 260), 11: (408, 320), 12: (432, 320)}.items():
+        out[0, 5 + 3 * k:8 + 3 * k, 200] = (x, y, 0.9)
+    return out
+
+
+def test_sweep_job_takes_the_best_scoring_person_of_the_full_frame():
+    """Pose sweep (12-28): a full-frame job has no tracked box to match; the most confident person is taken."""
+    w = worker(remote=lambda kind: (lambda tensor: hm.pose_rows(two_people_pose_output())))
+    w.submit(HosJob(kind="fall_pose", subject="s", pts=1, t=5.0, box=(0, 0, 1920, 1080), generation=0,
+                    frame_size=(1920, 1080), pad=0.0, sweep=True))
+    (r,) = wait_for(w.results)
+    assert r.pose is not None and r.frame_box is not None
+    x1, y1, x2, y2 = r.frame_box
+    assert x1 < 960 < x2                                   # the 0.9 person (centre x 256/512 -> 960), not the 0.5 one
+    w.stop()

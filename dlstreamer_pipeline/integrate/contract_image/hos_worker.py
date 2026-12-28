@@ -26,6 +26,7 @@ class HosJob:
     generation: int
     frame_size: tuple         # (width, height)
     pad: float = 0.10         # 0.5 for the search around a lost fall candidate
+    sweep: bool = False       # full-frame pose (hospital._sweep): the best-scoring person, no tracked box to match
 
 
 @dataclass
@@ -181,7 +182,10 @@ class HosWorker(threading.Thread):
         for xyxy, score, kp in hm.rows_to_cands(out):  # the server sends the kept rows (hos_models.pose_rows)
             b, k = hm.to_frame(xyxy, kp, (x1, y1), scale, px, py)
             cands.append((b, score, k))
-        match = hm.best_match(cands, job.box, min_iou=0.1 if job.pad > 0.2 else 0.3)
+        if job.sweep:
+            match = max(cands, key=lambda c: c[1]) if cands else None
+        else:
+            match = hm.best_match(cands, job.box, min_iou=0.1 if job.pad > 0.2 else 0.3)
         if match is None:
             return HosResult("fall_pose", job.subject, job.t, job.generation, searched=job.pad > 0.2, pad=job.pad)
         box, _, kp = match

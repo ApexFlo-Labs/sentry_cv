@@ -87,3 +87,20 @@ Each crop reads (CPU-maps) a GPU frame the shared detector may still be using, t
   share frames (`Hospital._flush_poses`). Nobody is checked earlier than that, so a still person (every 2 s) is checked
   at most about 12 % more often and a moving person (every 0.5 s) at most twice as often while out of step; they fall
   into step after one check.
+
+## Bed-fall clip fixes (2026-12-28, user OK "yes go")
+Clip: a woman rolls on a hospital bed, then slides off and ends crouched on the floor beside it, half behind the bed.
+r9 raised nothing: the shared V9 detector found a person in 1 of ~90 frames (bed + person boxed as car/bus), and her
+final posture (torso 66 deg, box w/h 0.96) missed the ground rule (w/h >= 1.0).
+- Pose sweep (`Hospital._sweep`): on a camera with a fall binding and nobody tracked inside a fall area, pose runs on
+  the full frame at most every 0.5 s (only on frames the motion gate lets through); the best-scoring person found
+  inside a fall area is followed by FallTracker with crops around their box (pad 0.5), with its own presence id (uuid)
+  and track id `pose-<8 hex>` (no person event carries them: the detector never saw this person). A swept person who
+  is down keeps being searched there even when others are tracked; not finding them is never a recovery; idle and not
+  found for 10 s: forgotten. When the detector later tracks the same fallen person, reattach moves the episode to the
+  track (one alarm). Cost: at most 2 full-frame pose requests/s per such camera.
+- Left the bed, now low (`FallTracker`, `off_bed_low`): only with a bed zone configured: someone whose lower body was
+  in a bed within recent_bed_s (12 s), now outside every bed, torso < 75 deg and box w/h >= 0.85 counts as down
+  (bed_fall / from_bed, critical, after 3 s). A visitor kneeling (never in the bed), sitting on the edge (w/h < 0.85)
+  and someone up for longer than 12 s stay quiet.
+Not covered: a patient missed by the detector while someone else is tracked in the same fall area is not swept.

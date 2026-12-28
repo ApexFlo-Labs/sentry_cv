@@ -123,7 +123,19 @@ class FallTracker:
             st["pose"] = pose
         p = st["pose"]
         pose_recent = p is not None and t - p.t <= c.pose_ttl_s
+        lower = st["lower"]
+        points = lower[0] if lower is not None and t - lower[1] <= c.pose_ttl_s else [(cx, y2)]
+        mean = (sum(q[0] for q in points) / len(points), sum(q[1] for q in points) / len(points))
+        inside = any(_inside(mean, bed) for bed in beds)
+        below = any(q[1] > max(b[1] for b in bed) and min(b[0] for b in bed) <= q[0] <= max(b[0] for b in bed)
+                    for bed in beds if len(bed) >= 3 for q in points)
         on_ground = pose_recent and p.torso_deg < c.ground_torso_deg and aspect >= c.ground_aspect
+        # left the bed, now low beside it (bed-fall clip 2026-12-28: crouched, torso 66 deg, w/h 0.96): only for
+        # someone seen in a bed within recent_bed_s, never a visitor kneeling; w/h >= down_aspect, not sitting
+        off_bed_low = (pose_recent and bool(beds) and not inside and st["last_in_bed"] > 0
+                       and t - st["last_in_bed"] <= c.recent_bed_s
+                       and p.torso_deg < c.ground_torso_deg and aspect >= c.down_aspect)
+        on_ground = on_ground or off_bed_low
         if pose_recent:
             down = bool(p.fallen) or on_ground
             upright = not down and p.torso_deg >= c.ground_torso_deg  # positive evidence only (lying torso: neither)
@@ -145,12 +157,6 @@ class FallTracker:
         else:
             st["down_since"], st["down_acc"], st["alerted_since"] = None, 0.0, None
 
-        lower = st["lower"]
-        points = lower[0] if lower is not None and t - lower[1] <= c.pose_ttl_s else [(cx, y2)]
-        mean = (sum(q[0] for q in points) / len(points), sum(q[1] for q in points) / len(points))
-        inside = any(_inside(mean, bed) for bed in beds)
-        below = any(q[1] > max(b[1] for b in bed) and min(b[0] for b in bed) <= q[0] <= max(b[0] for b in bed)
-                    for bed in beds if len(bed) >= 3 for q in points)
         if inside and not below:
             st["last_in_bed"] = t
 

@@ -120,7 +120,7 @@ def test_no_hospital_bindings_is_inert():
 def test_fall_in_zone_only():
     rig = Rig([fall_binding("geometry", ["z"])], {"z": {"id": "z", "poly": RIGHT}})
     rig.run(0, 2, {1: UP})                                  # bottom-centre x 120/1920: outside the right half
-    assert rig.w.jobs == []
+    assert [j for j in rig.w.jobs if j.subject == "p1"] == []  # (nobody tracked inside: the zone is swept, 12-28)
     rig.run(2, 4, {1: (1500, 100, 1540, 300)})
     assert any(j.kind == "fall_pose" for j in rig.w.jobs)
 
@@ -352,3 +352,112 @@ def test_a_still_person_joins_only_when_nearly_due():
     still = [j.t for j in rig.w.jobs if j.subject == "p1"]
     gaps = [b - a for a, b in zip(still, still[1:])]
     assert gaps and min(gaps) >= 1.75 - 1e-6
+
+
+# Pose sweep (bed-fall clip 2026-12-28): the shared detector sees no one (a person lying, close, half behind the bed),
+# so a fall camera with nobody tracked asks pose on the full frame; a person found there is followed by fall rules.
+FULL = (0, 0, W, H)
+
+
+def sweep_jobs(rig):
+    return [j for j in rig.w.jobs if getattr(j, "sweep", False)]
+
+
+def drive_sweep(rig, t0, t1, answer, people=None):
+    """Runs frames; every pose job of the sweep subject gets answer(t, job) -> (pose, box) or None (nobody found)."""
+    t = t0
+    while t < t1 - 1e-9:
+        for j in list(rig.w.jobs):
+            if j.kind == "fall_pose" and not j.subject.startswith("p"):
+                got = answer(t, j)
+                pose, box = got if got is not None else (None, None)
+                rig.w.queued.append(HosResult("fall_pose", j.subject, t, rig.w.generation, pose=pose,
+                                              frame_box=box, searched=True, pad=j.pad))
+        rig.w.jobs.clear()
+        rig.frame_at(round(t, 3), people or {})
+        t += DT
+    return round(t, 3)
+
+
+def test_sweep_full_frame_when_no_one_is_tracked():
+    rig = Rig([fall_binding()])
+    rig.run(0, 2.0, {})
+    jobs = sweep_jobs(rig)
+    assert 3 <= len(jobs) <= 5
+    assert all(j.box == FULL and j.kind == "fall_pose" for j in jobs)
+    assert len({j.subject for j in jobs}) == 1 and uuid.UUID(jobs[0].subject)
+
+
+def test_no_sweep_while_a_person_is_tracked():
+    rig = Rig([fall_binding()])
+    rig.run(0, 2.0, {1: UP})
+    assert sweep_jobs(rig) == []
+
+
+def test_no_sweep_without_fall_binding():
+    rig = Rig([staff_binding()])
+    rig.run(0, 2.0, {})
+    assert rig.w.jobs == []
+
+
+def test_sweep_finds_a_fallen_person_and_alerts_once():
+    from fall_rules import Pose
+    rig = Rig([fall_binding()])
+    t = drive_sweep(rig, 0, 2.0, lambda t, j: (Pose(False, 88.0, t), UP))
+    drive_sweep(rig, t, t + 8.0, lambda t, j: (Pose(True, 10.0, t), DOWN))
+    (e,) = rig.events("fall_detected")
+    assert uuid.UUID(e["presence_id"]) and e["track_id"].startswith("pose-")
+    import re
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", e["track_id"])
+
+
+def test_sweep_follows_the_found_person_around_its_box():
+    from fall_rules import Pose
+    rig = Rig([fall_binding()])
+    t = drive_sweep(rig, 0, 1.0, lambda t, j: (Pose(False, 88.0, t), UP))
+    rig.run(t, t + 1.0, {})                                   # no more answers: look at the next requests
+    later = [j for j in rig.w.jobs if j.kind == "fall_pose"]
+    assert later and all(j.box != FULL and j.pad == 0.5 for j in later)
+
+
+def test_sweep_losing_a_fallen_person_never_recovers_and_keeps_searching_there():
+    from fall_rules import Pose
+    rig = Rig([fall_binding()])
+    t = drive_sweep(rig, 0, 2.0, lambda t, j: (Pose(False, 88.0, t), UP))
+    t = drive_sweep(rig, t, t + 8.0, lambda t, j: (Pose(True, 10.0, t), DOWN))
+    assert len(rig.events("fall_detected")) == 1
+    t = drive_sweep(rig, t, t + 15.0, lambda t, j: None)     # not found any more
+    rig.run(t, t + 1.0, {})
+    assert rig.events("fall_recovered") == []
+    later = [j for j in rig.w.jobs if j.kind == "fall_pose"]
+    assert later and all(j.box != FULL for j in later)       # still searched where the fall was
+
+
+def test_sweep_forgets_an_idle_person_not_found_for_10s():
+    from fall_rules import Pose
+    rig = Rig([fall_binding()])
+    t = drive_sweep(rig, 0, 1.0, lambda t, j: (Pose(False, 88.0, t), UP))
+    first = sweep_jobs(rig) or None
+    t = drive_sweep(rig, t, t + 11.0, lambda t, j: None)
+    rig.run(t, t + 1.0, {})
+    jobs = sweep_jobs(rig)
+    assert jobs and all(j.box == FULL for j in jobs)           # back to the full frame, a new subject
+    assert rig.h.fall.subjects() == []
+
+
+def test_sweep_person_outside_the_fall_area_is_ignored():
+    from fall_rules import Pose
+    right = (1500, 260, 1700, 320)
+    rig = Rig([fall_binding(scope="geometry", zones=["z"])], zones={"z": {"poly": LEFT}})
+    t = drive_sweep(rig, 0, 2.0, lambda t, j: (Pose(False, 88.0, t), (1500, 100, 1540, 300)))
+    drive_sweep(rig, t, t + 8.0, lambda t, j: (Pose(True, 10.0, t), right))
+    assert rig.events("fall_detected") == []
+
+
+def test_tracked_and_swept_same_fall_alert_once():
+    from fall_rules import Pose
+    rig = Rig([fall_binding()])
+    t = drive_sweep(rig, 0, 2.0, lambda t, j: (Pose(False, 88.0, t), UP))
+    t = drive_sweep(rig, t, t + 8.0, lambda t, j: (Pose(True, 10.0, t), DOWN))
+    drive_sweep(rig, t, t + 8.0, lambda t, j: (Pose(True, 10.0, t), DOWN), people={1: DOWN})  # detector now sees her
+    assert len(rig.events("fall_detected")) == 1

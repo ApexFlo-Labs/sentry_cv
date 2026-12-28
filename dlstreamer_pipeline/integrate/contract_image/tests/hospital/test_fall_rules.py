@@ -265,3 +265,64 @@ def test_two_tracks_seen_on_one_fall_alert_once():
         ev += tr.observe("b", round(t2, 3), (70, 262, 255, 322))
         t2 += DT
     assert kinds(ev) == ["fall_detected"]
+
+
+# Left the bed, now low on the floor (YouTube bed-fall clip 2026-12-28): crouched beside the bed, torso 66 deg,
+# box w/h 0.96 - not lying, so the plain ground rule (w/h >= 1.0) misses it.
+IN_BED = [(150, 300), (200, 300)]                     # lower body on the mattress (inside BED)
+CROUCH = (300, 400, 396, 500)                         # w/h 0.96, outside BED
+OFF_BED = [(330, 480), (360, 490)]
+
+
+def _bed_then(tr, ev, after, after_pose, beds=(BED,), t_end=12.0, lie_s=4.0):
+    lying = lambda t: Pose(fallen=False, torso_deg=45.0, t=t, lower_body=IN_BED)
+    sitting = lambda t: Pose(fallen=False, torso_deg=85.0, t=t, lower_body=IN_BED)
+    t = run(tr, "a", 0.0, lie_s, DOWN, ev, beds=beds, pose=lying)      # lying in bed: resting, quiet
+    t = run(tr, "a", t, lie_s + 1.0, UP, ev, beds=beds, pose=sitting)          # sits up
+    return run(tr, "a", t, t_end, after, ev, beds=beds, pose=after_pose)
+
+
+def crouched(t):
+    return Pose(fallen=False, torso_deg=66.0, t=t, lower_body=OFF_BED)
+
+
+def test_crouched_on_floor_after_leaving_bed_is_bed_fall():
+    tr = FallTracker()
+    ev = []
+    _bed_then(tr, ev, CROUCH, crouched)
+    assert kinds(ev) == ["fall_detected"]
+    e = ev[0]
+    assert e.fall_type == "bed_fall" and e.bed_context == "from_bed" and e.severity == "critical"
+
+
+def test_crouched_without_bed_history_is_quiet():
+    tr = FallTracker()
+    ev = []
+    standing = lambda t: Pose(fallen=False, torso_deg=88.0, t=t, lower_body=OFF_BED)
+    t = run(tr, "a", 0.0, 3.0, (300, 200, 360, 500), ev, beds=[BED], pose=standing)   # visitor beside the bed
+    run(tr, "a", t, 12.0, CROUCH, ev, beds=[BED], pose=crouched)                       # kneels down
+    assert ev == []
+
+
+def test_sitting_on_bed_edge_after_bed_is_quiet():
+    tr = FallTracker()
+    ev = []
+    _bed_then(tr, ev, (300, 380, 360, 500), crouched)                  # w/h 0.5: sitting/leaning, not low
+    assert ev == []
+
+
+def test_crouched_long_after_leaving_bed_is_quiet():
+    tr = FallTracker()
+    ev = []
+    standing = lambda t: Pose(fallen=False, torso_deg=88.0, t=t, lower_body=OFF_BED)
+    t = _bed_then(tr, ev, (300, 200, 360, 500), standing, t_end=20.0)  # got up and stood 15 s
+    run(tr, "a", t, 30.0, CROUCH, ev, beds=[BED], pose=crouched)
+    assert ev == []
+
+
+def test_crouched_after_bed_without_bed_zone_is_quiet():
+    tr = FallTracker()
+    ev = []
+    _bed_then(tr, ev, CROUCH, crouched, beds=(), lie_s=2.0)             # no bed configured: rule B never applies
+    # (lying 2 s: under stay_down_s, so only the crouch could alert)
+    assert ev == []
