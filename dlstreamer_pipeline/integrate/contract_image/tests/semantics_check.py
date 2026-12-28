@@ -70,6 +70,8 @@ for o in rows:
             known.add(o["stream_session_id"])
     if t == "plate_read":
         b = o.get("plate_bbox_normalized") or [-1, -1, -1, -1]
+        if isinstance(b, dict):  # V9 wire: {"x1", "y1", "x2", "y2"}
+            b = [b.get(k, -1) for k in ("x1", "y1", "x2", "y2")]
         if not (0 <= b[0] < b[2] <= 1 and 0 <= b[1] < b[3] <= 1) or not o.get("evidence_ids"):
             fail["S8"].append(o["observation_id"][:8])
     if t == "plate_outcome" and o.get("plate_text"):
