@@ -52,6 +52,8 @@ def build_state(base):
         for b in cam.get("bindings") or []:
             b["use_case_id"] = umap[b["use_case_id"]]
             b["geometry_ids"] = [gmap.get(x, x) for x in b.get("geometry_ids") or []]
+            if "bed_geometry_ids" in b:  # V9-hos fall binding: beds are zones too (2026-12-28)
+                b["bed_geometry_ids"] = [gmap.get(x, x) for x in b["bed_geometry_ids"]]
             if "scene_trigger_use_case_ids" in b:
                 b["scene_trigger_use_case_ids"] = [umap.get(x, x) for x in b["scene_trigger_use_case_ids"]]
         cams.append(cam)
