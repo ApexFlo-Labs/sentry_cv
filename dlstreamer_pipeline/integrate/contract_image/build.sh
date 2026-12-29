@@ -63,6 +63,7 @@ python3 "$B/v9_wire_patch.py" "$R/integrate"      # V9 wire fields and native fa
 python3 "$B/v9_delivery_patch.py" "$R/integrate"  # V9 queue pressure, status writes and enrollment delivery deadline
 python3 "$B/restart_channels_patch.py" "$R/integrate"  # each camera event process: own model-server request and reply lines (C8 fix 2026-12-22)
 python3 "$B/anpr_confidence_patch.py" "$R/integrate"  # ANPR: no read below OCR 0.70 (unreadable instead); incomplete plates partial (user decision 2026-12-28)
+python3 "$B/face_schedule_patch.py" "$R/integrate"  # faces the engine already found are always used (face timer no longer drops them; user request 2026-12-29)
 # Code the image never runs (review 2026-12-09: nothing imports it; the only dynamic loader, contract_glue.child, starts
 # model_server / handoff_host / event_worker_shm). Left out of the image; the build stops if anything still imports it.
 UNUSED="runtime_supervisor sysmon v8code/pipeline/multi_camera_gst v8code/pipeline/dls_secondary v8code/pipeline/tracking
