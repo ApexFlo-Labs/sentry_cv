@@ -49,7 +49,10 @@ ENV HANDOFF_PROCESS=1 HANDOFF_QUEUE=64 PIX_VIA_MAP=1 CFACES=1 POLICY_OURS=1 \
     PIX_JPEG=1 PIX_JPEG_OD=1 PIX_ON_DEMAND=1 PIX_LAZY=1 PIX_HELD=48 REGION_DECODE=1 PKG_SHM=1 \
     VEH_MODEL=/opt/dls-integrate/home/chandana_optimization/integrate/models/vehicle_qaft_int8_b1.xml \
     CPU_OPT=threads CPU_OPT_THREADS=2 SCENE_ACTION_DEVICE=NPU SCENE_DEVICE=NPU BODY_DEVICE=NPU GAIT_DEVICE=NPU HEAD_POSE_DEVICE=NPU \
-    WARMUP_S=120 T_GAIT_SCALE=1
+    WARMUP_S=120 T_GAIT_SCALE=1 \
+    HEAD_POSE_MAX_PITCH_DEGREES=40 HEAD_POSE_MAX_YAW_DEGREES=50
+# HEAD_POSE_MAX_*: face pose limits (C gate + Python re-check), was 25/35; high side cameras (camera88) lost most faces;
+# 40/50 tested on 9 cameras 2026-12-29, eye-level unchanged (user request 2026-12-29)
 # option A (her run_option_a.sh, commit d6d8d81; user decision 2026-11-24): plates + OCR inside the graph on the native
 # frame (NPU), vehicles >= 80 px, every 5th frame, confirmed plates skipped 60 s, unchanged vehicles skipped; faces every 5th
 ENV PLATE_INLINE=1 PLATE_SELECT=1 PLATE_VEH_MIN_W=80 PLATE_PREPROC=opencv PLATE_NIREQ=4 PLATE_INTERVAL=1 \
