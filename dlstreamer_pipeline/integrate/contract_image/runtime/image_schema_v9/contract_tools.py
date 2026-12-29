@@ -83,7 +83,9 @@ def validate_window(bundle, binding):
         raise ValueError('window must reference its scene_windows binding')
     if observation['event_type'] != 'scene_sample' or observation['trigger'] != 'window':
         raise ValueError('not a scene window')
-    if 'scope' in binding and observation['scope'] != binding['scope']:
+    full_frame_context = (binding.get('scope') == 'geometry' and observation['scope'] == 'full_frame'
+                          and binding.get('scene_windows', {}).get('include_full_frame') is True)
+    if 'scope' in binding and observation['scope'] != binding['scope'] and not full_frame_context:
         raise ValueError('window scope differs from its binding')
     if 'geometry_ids' in binding and observation['scope'] == 'geometry' and observation.get('zone_id') not in binding['geometry_ids']:
         raise ValueError('window zone is not in its binding')

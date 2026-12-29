@@ -740,8 +740,10 @@ class TrafficAnalyticsStage(InferenceStage):
         for detection in packet.detections:
             if detection.model_name != "license_plate":
                 continue
-            if zones and not in_any_zone(center(detection), zones, packet.frame.shape, camera_config):
-                continue
+            if zones:
+                vehicle = self._parent_vehicle_detection(detection, packet.detections)
+                if vehicle is None or not in_any_zone(center(vehicle), zones, packet.frame.shape, camera_config):
+                    continue
             stable_text = str(detection.metadata.get("ocr_text") or "").strip()
             if not stable_text:
                 continue
@@ -1218,6 +1220,6 @@ def detection_in_plate_roi(
         zones = plate_config.get("zones") or []
         if not zones:
             return True
-        return in_any_zone(anchor(detection), zones, packet.frame.shape, camera_config)
+        return in_any_zone(center(detection), zones, packet.frame.shape, camera_config)
 
     return _filter

@@ -207,7 +207,7 @@ class V8EventPipeline:
             box = state["box"]
             point = ((box[0] + box[2]) / (2 * width), box[3] / height)
             containing = {zone_id for zone_id, zone in self.zones.items() if inside(point, zone["poly"])}
-            state["owner"] = self._owner(state["kind"], containing)
+            state["owner"] = self._owner(state["kind"], containing, box, width, height)
         enabled_ids = set(binding_by_id)
         if changed_zones or changed_lines:
             # Measurements and negative-confirmation state from the old view
@@ -445,10 +445,16 @@ class V8EventPipeline:
             return False
         return binding["scope"] == "full_frame" or bool(set(binding["geometry_ids"]) & containing)
 
-    def _owner(self, kind, containing):
+    def _anpr_zones(self, vehicle_box, width, height):
+        cx, cy = self._center(vehicle_box)
+        point = (cx / width, cy / height)
+        return {zone_id for zone_id, zone in self.zones.items() if inside(point, zone["poly"])}
+
+    def _owner(self, kind, containing, box, width, height):
+        plate_zones = self._anpr_zones(box, width, height) if kind == "vehicle" else set()
         eligible = [item for item in self.bindings
                     if item["app"] in {"vehicle_presence", "person_presence", "person_identity", "anpr"}
-                    and self._matches(item, kind, containing)]
+                    and self._matches(item, kind, plate_zones if item["app"] == "anpr" else containing)]
         eligible.sort(key=lambda item: (
             item["app"] not in {"vehicle_presence", "person_presence"},
             item["use_case_id"],
@@ -804,7 +810,7 @@ class V8EventPipeline:
                                               last_seen_at=utc(previous_last_seen),
                                               zone_episodes=self._episodes(state)))
             if just_confirmed:
-                state["owner"] = self._owner(kind, containing)
+                state["owner"] = self._owner(kind, containing, item.bbox, width, height)
                 presence_zones = {zone_id for binding in self.bindings
                                   if binding["app"] in {"vehicle_presence", "person_presence"}
                                   and kind in binding["object_types"]
@@ -821,7 +827,7 @@ class V8EventPipeline:
             with self._measure("line_crossing.policy"):
                 self._lines(packet, state, point, now, frame_id)
             if state["owner"] is None:
-                state["owner"] = self._owner(kind, containing)
+                state["owner"] = self._owner(kind, containing, item.bbox, width, height)
             owner = state["owner"]
             if owner and (state["last_object"] == 0 or now - state["last_object"] >= 60):
                 with self._measure("object_presence.emission"):
@@ -1464,8 +1470,7 @@ class V8EventPipeline:
             if state is None or not state.get("confirmed"):
                 continue
             text = re.sub(r"[^A-Z0-9? -]", "", str(plate.metadata.get("ocr_text") or "").upper()).strip()[:32]
-            point = ((state["box"][0] + state["box"][2]) / (2 * width), state["box"][3] / height)
-            containing = {zone_id for zone_id, zone in self.zones.items() if inside(point, zone["poly"])}
+            containing = self._anpr_zones(state["box"], width, height)
             for binding in self.bindings:
                 if binding["app"] != "anpr" or not self._matches(binding, "vehicle", containing):
                     continue

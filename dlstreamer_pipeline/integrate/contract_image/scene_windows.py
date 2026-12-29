@@ -113,6 +113,14 @@ def v9_binding(bindings):
     return next((b for b in bindings if b.get("app") == "scene_windows"), None)
 
 
+def camera_clips(cam):
+    if not ENGINE_V9 or "config" not in cam:
+        return clips_on()
+    bindings = cam["config"]["analytics"]["v8_events"]["v8"]["bindings"]
+    binding = v9_binding(bindings)
+    return bool(binding and binding["scene_windows"].get("video_enabled", CLIP_ASKED))
+
+
 def clips_on():
     """Clip ring + clips: only with SCENE_CLIPS=1, for V8 scene windows and V9 scene_windows alike (2026-12-17)."""
     return CLIP or (ENGINE_V9 and CLIP_ASKED)
@@ -130,18 +138,18 @@ def clip_offset():
     return HDR + SLOTS * (64 + SLOT_BYTES)
 
 
-def clip_source(src):
+def clip_source(src, cam=None):
     """Scene windows on: the camera's compressed stream is parsed once and split BEFORE the decoder: one copy to the
     decoder as before, one to the clip ring (cclip.c). Off: the source is unchanged."""
-    if not clips_on() or not src.endswith(" ! decodebin3"):
+    if not camera_clips(cam or {}) or not src.endswith(" ! decodebin3"):
         return src
     return (src[:-len(" ! decodebin3")] + " ! parsebin ! capsfilter caps=\"video/x-h264;video/x-h265\" ! tee name=ct "
             "! queue name=ctq max-size-buffers=64 max-size-bytes=0 max-size-time=0 ! decodebin3")
 
 
-def _clip_tail():
+def _clip_tail(cam=None):
     return (" ct. ! queue name=clipq leaky=downstream max-size-buffers=256 max-size-bytes=0 max-size-time=0 "
-            "! fakesink name=clipsink sync=false async=false enable-last-sample=false") if clips_on() else ""
+            "! fakesink name=clipsink sync=false async=false enable-last-sample=false") if camera_clips(cam or {}) else ""
 
 
 # ---------------- engine side (integrate9.py, patched by scene_patch.py) ----------------
@@ -165,7 +173,7 @@ def source_tap(cam):
     return (f" t. ! queue name=sceneq leaky=downstream max-size-buffers=2 ! videorate drop-only=true skip-to-first=true max-rate={fps} "
             f"! vapostproc ! video/x-raw,format=BGRx,height={height},pixel-aspect-ratio=1/1 "  # square pixels: width follows the
             f"! queue name=scenetail leaky=downstream max-size-buffers=2"  # camera aspect (1080p -> 398x224; without it 1920x224)
-            + _clip_tail())
+            + _clip_tail(cam))
 
 
 def sink_element(n):
@@ -180,7 +188,7 @@ def engine_ring(cg, pipeline, n):
     cg.cscene_new.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_long]
     cg.cscene_attach.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     cg.cscene_reset.argtypes = [ctypes.c_void_p]
-    shm = shared_memory.SharedMemory(create=True, size=ring_bytes())
+    shm = shared_memory.SharedMemory(create=True, size=(clip_offset() + CLIP_MAX if ENGINE_V9 else ring_bytes()))
     np.ndarray((HDR // 8,), dtype=np.int64, buffer=shm.buf)[:] = 0
     ring = cg.cscene_new(ctypes.addressof(ctypes.c_char.from_buffer(shm.buf)), SLOTS, SLOT_BYTES)
     pad = pipeline.get_by_name(f"ssink{n}").get_static_pad("sink")
@@ -336,7 +344,7 @@ def worker_paths(cam, requests, responses):
     if not engine_enabled():
         return {}
     return {"scene_shm": cam["scene_shm"].name, "scene_server": (requests, responses[cam["name"] + "#scene"]),
-            "scene_action_dir": ACTION_DIR, "scene_clips": clips_on()}
+            "scene_action_dir": ACTION_DIR, "scene_clips": camera_clips(cam)}
 
 
 def action_input(crops):
@@ -907,6 +915,7 @@ class V9Plan:
     sample_count: int
     action_enabled: bool
     scopes: tuple
+    synchronized: bool = False
 
 
 def v9_plan(pipeline):
@@ -918,10 +927,13 @@ def v9_plan(pipeline):
     boxes = ((None, None),) if binding["scope"] == "full_frame" else tuple(
         (zone, zone_box(pipeline.zones[zone]["poly"])) for zone in binding["geometry_ids"]
     )
+    context = binding["scope"] == "geometry" and config.get("include_full_frame", False)
+    if context:
+        boxes = ((None, None),) + boxes
     return V9Plan(binding["use_case_id"], int(pipeline.config["config_revision"]), pipeline.session_id,
                   max(1, int(duration * 1e9)),
                   max(1, int(config.get("start_interval_seconds", duration) * 1e9)),
-                  config["semantic_samples_per_window"], config["action_enabled"], boxes)
+                  config["semantic_samples_per_window"], config["action_enabled"], boxes, bool(context and config.get("warehouse_regions")))
 
 
 @dataclass
@@ -1002,6 +1014,7 @@ class V9Windows(threading.Thread):
     def _reset_activity(self):
         self.last_sent.clear()
         self.moving.clear()
+        self.followups = 0
         self.last_active_pts = None
         self.clip_state = None
 
@@ -1060,6 +1073,14 @@ class V9Windows(threading.Thread):
             elif QUIET_S > 0 and first_real - self.last_sent.get(zone, float("-inf")) >= QUIET_S:
                 reasons[zone] = "quiet"
             self.moving[zone] = changed
+        if self.plan.synchronized and (reasons or getattr(self, "followups", 0)):
+            if "change" in reasons.values():
+                reason, self.followups = "change", 2
+            elif "quiet" in reasons.values() and not getattr(self, "followups", 0):
+                reason, self.followups = "quiet", 1
+            else:
+                reason, self.followups = "settle", max(0, getattr(self, "followups", 0) - 1)
+            reasons = {zone: reason for zone, _ in self.plan.scopes}
         if not reasons:
             return
         for zone in reasons:
@@ -1273,6 +1294,7 @@ def _emit_v9_window(pipeline, window, clip, results, utc):
         if not samples:
             _persist_v9_skip(pipeline, event)
             continue
+        info["motion_fraction"] = change_fraction(window.frames, box, V9_FPS)
         changed = window.reasons is None or window.reasons.get(zone) == "change"
         carries_clip = clip is not None and changed and not clip_attempted
         if carries_clip:
@@ -1323,6 +1345,7 @@ def _emit_v9_window(pipeline, window, clip, results, utc):
         if pipeline._persist(event, [(metadata, body)], embeddings) is False:
             skipped = dict(event, window=dict(info, status="skipped_pressure"), evidence_ids=[], embedding_ids=[])
             skipped["window"].pop("clip_observation_id", None)
+            skipped["window"].pop("motion_fraction", None)
             skipped.pop("action", None)
             _persist_v9_skip(pipeline, skipped)
         elif carries_clip:

@@ -21,7 +21,7 @@ def test_face_gate_applies_and_revises_supported_identity_profile(monkeypatch, p
     pipeline = SimpleNamespace(get_by_name=Mock(return_value=detector))
 
     def apply(faces, interval):
-        usecase_gates.apply(camera, pipeline, 5, Mock())
+        usecase_gates.apply(Mock(), camera, pipeline, 5, Mock())
         pipeline.get_by_name.assert_called_with("sdet4")
         detector.set_property.assert_called_with("inference-interval", interval)
         assert list(camera["ugates"]) == [1, 1, faces, 1]

@@ -17,10 +17,13 @@ cg.write_text(cg.read_text(encoding="utf-8") + (Path(__file__).resolve().parent 
               encoding="utf-8")
 print(f"appended cgate.c to {cg}")
 
-APPLY = ("usecase_gates.attach_plates(cg, c)\n", "usecase_gates.apply(c, pipeline, FACE_INTERVAL, log)\n")
+APPLY = ("usecase_gates.attach_plates(cg, c)\n", "usecase_gates.apply(cg, c, pipeline, FACE_INTERVAL, log)\n")
 patch(root / "integrate9.py", [
     ("import scene_windows  # scene_patch.py (SCENE_WINDOWS=1)\n",
      "import scene_windows  # scene_patch.py (SCENE_WINDOWS=1)\nimport usecase_gates  # usecase_patch.py\n"),
+    ('            cg.cplate_config_change.argtypes =', '            c["plate_selector"] = sel\n            cg.cplate_config_change.argtypes ='),
+    ('            sel = cg.cplate_attach_select(src("pv"), PLATE_VEH_MIN_W)\n',
+     '            sel = cg.cplate_attach_select(src("pv"), PLATE_VEH_MIN_W)\n            c["plate_selector"] = sel\n'),
     # the fire branch's head gets a name, so its gate sits before the GPU scaling
     ("\"t. ! queue leaky=downstream max-size-buffers=2 ! videorate drop-only=true skip-to-first=true max-rate=2 ! vapostproc add-borders=true \"",
      "\"t. ! queue name=fireq leaky=downstream max-size-buffers=2 ! videorate drop-only=true skip-to-first=true max-rate=2 ! vapostproc add-borders=true \""),
@@ -42,6 +45,6 @@ patch(root / "integrate9.py", [
     # new revision: switched live (no rebuild, no restart of the engine)
     ("            c[\"config\"] = config\n            args = list(c[\"proc_args\"])\n",
      "            c[\"config\"] = config\n"
-     "            usecase_gates.apply(c, pipeline, FACE_INTERVAL, log)  # usecase_patch.py: live\n"
+     "            usecase_gates.apply(cg, c, pipeline, FACE_INTERVAL, log)  # usecase_patch.py: live\n"
      "            args = list(c[\"proc_args\"])\n"),
 ])

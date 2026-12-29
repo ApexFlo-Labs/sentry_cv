@@ -26,6 +26,7 @@ Report: DL Streamer Pipeline.pdf.
 | File | Purpose |
 | --- | --- |
 | run_cascade.sh | builds and runs the pipeline; prints fps, per-stream fps, CPU, NPU, GPU engines, RAM, secondary rates |
+| run_grouped.sh | opt-in `gvastreammux`/`gvastreamdemux` implementation for true cross-camera group batches |
 | secondary_branch.py, sec_shared.py | gvapython entry + shared state for the secondary branch (one model set, one worker) |
 | sec_summary.py | secondary rates from a run log |
 | v11_model_proc.json | 9-class detector labels, RGB input |
@@ -56,6 +57,67 @@ env DET_MODEL=$PWD/models/vehicle_v11_static.xml DET_PROC_FILE=$PWD/v11_model_pr
 
 `PRINT_ONLY=1` prints the pipeline without running it. Paths currently point to `~/chandana_optimization`
 on the box (scripts, models, venv for cv2/PIL); they need to be made configurable during integration.
+
+## Grouped / batched primary inference
+
+`run_grouped.sh` changes only the primary path. Decode remains independent per RTSP stream, but frames
+are normalized to identical 640x640 NV12 VAMemory caps and collected into fixed groups before primary
+inference:
+
+```text
+GROUP_SIZE camera decoders
+  -> normalize caps
+  -> gvastreammux
+  -> one gvadetect batch
+  -> gvastreamdemux
+  -> per-camera tracking, face and secondary branches
+```
+
+Use a dynamic-batch detector or a static detector built for the exact group size. The batch-1
+`vehicle_v11_static.xml` used by the baseline command is intentionally rejected as a documented input
+for this path. `STREAMS` must be divisible by `GROUP_SIZE`, and `DET_BATCH` must equal `GROUP_SIZE`.
+
+Example: five groups of four cameras, batch 4:
+
+```bash
+cd ~/chandana_optimization/cascade
+env GROUP_SIZE=4 DET_BATCH=4 \
+    DET_MODEL=/home/admin1/sentry_cv/models/traffic-v11/vehicle_yolo26n_fp16_batch4.xml \
+    DET_PROC_FILE=$PWD/v11_model_proc.json DET_SHARED=1 CAP=10 \
+    COUNT=0 NIREQ=8 QMAX=8 PRE=opencv ADA_DEV=NPU SCRFD_DEV=GPU ALIGN=1 \
+    FIRE_DEV=GPU FIRE_FPS=2 FIRE_PROC_FILE=$PWD/fire_rgb_model_proc.json \
+    FIRE_SCALE=1 FIRE_COUNT=1 SEC=1 FINT=43 \
+    ./run_grouped.sh 20 150 faces
+```
+
+The repository's dynamic-batch detector can be used instead if the installed `gvadetect` version
+successfully reshapes it from `batch-size=4`; the static batch-4 artifact removes that variable for the
+first A/B test.
+
+Print and inspect the generated graph before running it:
+
+```bash
+PRINT_ONLY=1 GROUP_SIZE=4 DET_BATCH=4 ./run_grouped.sh 20 150 faces
+```
+
+Mux timing is configurable through `MUX_SYNC_MODE`, `MUX_MAX_WAIT_NS`,
+`MUX_PTS_TOLERANCE_NS`, and `MUX_MAX_QUEUE`. Defaults match the earlier grouped SentryCV experiment:
+`pipeline`, 40 ms, 100 ms, and 2 respectively.
+
+### Expected performance impact
+
+Grouping is an A/B experiment, not a guaranteed speed-up. The baseline already shares one detector
+request pool and reaches the full 200 primary FPS target with about 98% GPU compute use. Grouping can
+reduce per-frame submission overhead and may improve throughput above the current workload or reduce
+CPU use, but it also introduces PTS synchronization waits, fixed-size batch fill time, an extra
+640x640 pre-mux scale, and group-level head-of-line blocking.
+
+At the existing 10 FPS/camera plus 2 FPS/camera fire workload, the maximum remains 240 inferences/s,
+so the useful comparisons are latency, CPU, memory, per-camera fairness, and headroom at a higher
+primary cap. Compare the grouped run against `run_cascade.sh` with identical sources, duration,
+models, thresholds and secondary settings. The earlier repository experiment with muxed live batching
+was not retained because frame delivery/mux timing limited it, so the grouped path should remain
+opt-in until it wins a controlled test.
 
 ## Open items for integration
 

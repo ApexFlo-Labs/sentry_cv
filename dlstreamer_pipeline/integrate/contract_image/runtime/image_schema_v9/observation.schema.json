@@ -1338,6 +1338,11 @@
         },
         "clip_observation_id": {
           "$ref": "#/$defs/uuid"
+        },
+        "motion_fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
         }
       }
     },

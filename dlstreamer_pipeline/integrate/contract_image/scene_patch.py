@@ -33,7 +33,7 @@ patch(root / "integrate9.py", [
      "        return parts\n\n    parts = []\n"),
     # The compressed stream is split before the decoder for the clip ring.
     ("        desc = (f\"{_src} ! vapostproc name=srcpp",
-     "        _src = scene_windows.clip_source(_src)  # scene_patch.py\n"
+     "        _src = scene_windows.clip_source(_src, cam)  # scene_patch.py\n"
      "        desc = (f\"{_src} ! vapostproc name=srcpp"),
     # source bin: the scene tap after the camera tee (before the motion gate)
     ("queue name=firetail leaky=downstream max-size-buffers=2\")\n",

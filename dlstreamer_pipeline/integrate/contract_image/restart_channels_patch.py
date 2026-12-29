@@ -93,3 +93,12 @@ if __name__ == "__main__":
     root = Path(sys.argv[1])
     patch(root / "model_server.py", REMOTE + SERVE)
     patch(root / "integrate9.py", FIRST_START + START_EVENTS)
+    # Rebuild this source when its compressed-video tap changes; refresh the
+    # event worker's copy of the ring capability on the same revision.
+    patch(root / "integrate9.py", [
+        ('            source_changed = url != c["url"] or fps != c["fps"]',
+         '            clip_enabled = scene_windows.camera_clips({"config": config})\n'
+         '            source_changed = (url != c["url"] or fps != c["fps"] or\n'
+         '                              clip_enabled != scene_windows.camera_clips(c))'),
+        ('            args[3] = config  #', '            args[8] = {**args[8], "scene_clips": clip_enabled}\n            args[3] = config  #'),
+    ])

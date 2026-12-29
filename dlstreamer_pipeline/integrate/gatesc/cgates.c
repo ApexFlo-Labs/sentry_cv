@@ -1319,7 +1319,13 @@ static volatile long pv_vehicles, pv_selected;
 extern int gst_analytics_relation_meta_get_direct_related(void *meta, guint an_meta_id, int relation_type, GType type, gpointer *state, Mtd *rlt_mtd);
 typedef struct { unsigned long long tid; double last_seen, confirmed_at, last_try; float conf; int used; double lx1, ly1, lx2, ly2; } PTrack;
 #define PT_MAX 1024
-typedef struct { PoseCtx p; int state_on; char lock; int c_every, change_on; long frame_no; PTrack t[PT_MAX]; } PlateCtx;
+#include "plate_zones.h"
+typedef struct { PoseCtx p; int state_on; char lock; int c_every, change_on; long frame_no; PTrack t[PT_MAX];
+                 PlateZones zones; } PlateCtx;
+
+int cplate_set_zones(PlateCtx *ctx, const PlateVertex *vertices, int count) {
+    return plate_zones_replace(&ctx->zones, vertices, count);
+}
 static double plate_stable_s = 60, plate_confirm_conf = 0.75, plate_expiry_s = 30;
 static volatile long ps_due, ps_skip_confirmed, ps_confirmed, ps_reads, ps_notrack, ps_last_print, ps_skip_still;
 static double chg_move = 0.15, chg_grow = 1.25, chg_max_s = 3.0;
@@ -1455,7 +1461,9 @@ void cplate_attach_report(void *ctx, void *pad, double stable_s, double confirm_
 }
 static int plate_select_probe(void *pad, ProbeInfo *info, void *data) {
     PoseCtx *c = data;
+    c->W = c->H = 0;  /* Caps can change when a different source reuses this branch. */
     frame_size(pad, c);
+    if (c->W <= 0 || c->H <= 0) return PROBE_OK;
     void *buffer = gst_mini_object_make_writable(info->data);
     info->data = buffer;
     Box b[MAXB];
@@ -1467,7 +1475,7 @@ static int plate_select_probe(void *pad, ProbeInfo *info, void *data) {
     for (int i = 0; i < n && rm && c->W > 0; i++) {
         if (!b[i].vehicle || b[i].bike) continue;
         __atomic_add_fetch(&pv_vehicles, 1, __ATOMIC_RELAXED);
-        if (b[i].w < plate_min_w) continue;
+        if (b[i].w < plate_min_w || !plate_zone_accepts(&pcx->zones, b[i].x1, b[i].y1, b[i].x2, b[i].y2, c->W, c->H)) continue;
         if (((PlateCtx *)c)->state_on && !plate_state_due((PlateCtx *)c, rm, b[i].id, &b[i])) continue;
         gint x = (gint)b[i].x1, y = (gint)b[i].y1, x2 = (gint)b[i].x2, y2 = (gint)b[i].y2;
         if (x < 0) x = 0;
@@ -1494,6 +1502,7 @@ static int plate_select_probe(void *pad, ProbeInfo *info, void *data) {
 void *cplate_attach_select(void *pad, int min_w) {
     plate_min_w = min_w;
     PlateCtx *ctx = calloc(1, sizeof *ctx);
+    plate_zones_init(&ctx->zones);
     gst_pad_add_probe(pad, PROBE_TYPE_BUFFER, plate_select_probe, ctx, 0);
     return ctx;
 }

@@ -647,6 +647,14 @@
               }
             }
           }
+        },
+        "include_full_frame": {
+          "type": "boolean",
+          "description": "Also analyse the full frame alongside the configured zone(s)."
+        },
+        "video_enabled": {
+          "type": "boolean",
+          "description": "Enable or disable video evidence for this camera binding."
         }
       }
     },
