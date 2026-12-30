@@ -32,6 +32,7 @@ PASS = ["CAMERAS_FILE", "APEXFABRIC_CAMERA_READY_DIR", "APEXFABRIC_WORKER_STOP_F
         "OPENCV_OPENCL_RUNTIME", "OCR_PREPROC", "PLATE_C", "MOTION_GATE", "ORIG_PIXELS", "TRACKER_TYPE", "REID_ON_NEW", "REID_INTERVAL", "FACE_RECONNECT", "FACE_MATCH", "FACE_HOLD_S", "BODY_EVERY", "REID_MISSING", "REID_DEBUG",
         # scene windows (scene_windows.py; user decisions 2026-12-01), off unless SCENE_WINDOWS=1
         "HEAD_POSE_MAX_PITCH_DEGREES", "HEAD_POSE_MAX_YAW_DEGREES",  # face pose limits, engine default 25/35 when unset (2026-12-29)
+        "HEAD_POSE_BACKUP_PITCH_DEGREES",  # backup face: down up to this kept when no normal face, default 30 (2026-12-30)
         "SCENE_WINDOWS", "SCENE_WINDOW_S", "SCENE_FPS", "SCENE_SIGLIP_N", "SCENE_SLOTS", "SCENE_ACTION", "SCENE_ACTION_DEVICE", "SCENE_HEIGHT", "SCENE_QUIET_S",
         "SCENE_CHANGE", "SCENE_CHANGE_PIXEL", "SCENE_CHANGE_AREA", "SCENE_CLIPS", "SCENE_CLIP_RULE", "SCENE_CLIP_SIM", "SCENE_CLIP_ACTION", "SCENE_CLIP_MAX_GAP_S", "SCENE_SETTLE",
         "USECASE_GATES"]  # use-case gates (usecase_gates.py), on unless 0  # MOTION_GATE=0: motion gate off (test)  # OCR_PREPROC: OCR crop preparation (orig_pixels_patch.py)
