@@ -229,6 +229,20 @@
         },
         "scene_windows": {
           "$ref": "#/$defs/sceneWindows"
+        },
+        "minimum_confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "plate_detection_confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "face_min_width_px": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "allOf": [
@@ -519,6 +533,65 @@
             "properties": {
               "scene_windows": false
             }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "minimum_confidence"
+            ]
+          },
+          "then": {
+            "properties": {
+              "app": {
+                "enum": [
+                  "person_presence",
+                  "vehicle_presence",
+                  "people_counting",
+                  "vehicle_counting",
+                  "people_entry_exit_counts",
+                  "vehicle_entry_exit_counts",
+                  "anpr",
+                  "person_identity"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "plate_detection_confidence"
+            ]
+          },
+          "then": {
+            "properties": {
+              "app": {
+                "const": "anpr"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "face_min_width_px"
+            ]
+          },
+          "then": {
+            "properties": {
+              "app": {
+                "const": "person_identity"
+              },
+              "embedding_profile_ids": {
+                "contains": {
+                  "const": "adaface-ir101-v18.1"
+                }
+              }
+            },
+            "required": [
+              "embedding_profile_ids"
+            ]
           }
         }
       ]

@@ -39,7 +39,7 @@ EVENTS = [
      "            return True\n"
      "        previous_text, _previous_observation_id = previous[:2]\n"),
     ('        if candidate["confidence"] < emit_min_confidence:\n',
-     '        if candidate["confidence"] < max(emit_min_confidence, self.plate_read_min_confidence):  # anpr_confidence_patch.py\n'),
+     '        if candidate["confidence"] < (max(emit_min_confidence, self.plate_read_min_confidence) if attempt.get("minimum_confidence") is None else attempt["minimum_confidence"]):  # anpr_confidence_patch.py\n'),
     ('                            plate_text=candidate["text"], partial=False,\n',
      '                            plate_text=candidate["text"], partial=not plate_format_ok(candidate["text"]),\n'),
     ('            candidate["text"], event["observation_id"], candidate["confidence"], now,\n',

@@ -11,7 +11,18 @@
    "cplates": [{x,y,w,h,conf,ocr:[555]}], read by the camera process in place of the license_plate objects. */
 #define PL_MAX 32
 typedef struct { gint x, y, w, h; float conf; float ocr[15 * 37]; } PlateItem;
-typedef struct { long long pts; int n; PlateItem p[PL_MAX]; } PlateFrame;
+/* A missing plate object is ambiguous: the frame can also have been skipped.
+   Report a completed detector call per native vehicle track, independently of OCR. */
+typedef struct { unsigned long long track; int found; } PlateCheck;
+typedef struct { long long pts; int n, nchecks; PlateItem p[PL_MAX]; PlateCheck checks[64]; } PlateFrame;
+/* Both probes hold the ring lock here. A miss has checks but no OCR tensors. */
+static void pl_copy_frame(PlateFrame *dst, const PlateFrame *src) {
+    dst->pts = src->pts;
+    dst->n = src->n;
+    dst->nchecks = src->nchecks;
+    memcpy(dst->p, src->p, (size_t)src->n * sizeof(src->p[0]));
+    memcpy(dst->checks, src->checks, (size_t)src->nchecks * sizeof(src->checks[0]));
+}
 typedef struct { PlateFrame ring[FRING]; long w; int lock; gint W, H; ov_infer_request_t *preq, *oreq; PlateCtx *state;
                  volatile int *enabled; } PlInfCtx;  /* enabled: usecase_gates.py (anpr use case on/off, live; NULL = on) */
 static ov_compiled_model_t *pl_model, *ocr_model;
@@ -107,7 +118,7 @@ static int pl_infer_probe(void *pad, ProbeInfo *info, void *data) {
     gpointer py = 0, puv = 0; gint sy = 0, suv = 0;
     if (!vm || !gst_video_meta_map(vm, 0, info_y, &py, &sy, 1)) return PROBE_OK;
     if (!gst_video_meta_map(vm, 1, info_uv, &puv, &suv, 1)) { gst_video_meta_unmap(vm, 0, info_y); return PROBE_OK; }
-    PlateFrame fr; fr.pts = buf_pts(buffer); fr.n = 0;
+    PlateFrame fr; fr.pts = buf_pts(buffer); fr.n = fr.nchecks = 0;
     float *ptensor = malloc(sizeof(float) * 3 * 224 * 224), *otensor = malloc(sizeof(float) * 3 * 64 * 128);
     float *rows = malloc(sizeof(float) * 300 * 6);
     unsigned char *lb = malloc(224 * 224 * 3), *oc = malloc(128 * 64 * 3);
@@ -137,6 +148,7 @@ static int pl_infer_probe(void *pad, ProbeInfo *info, void *data) {
                 for (int k = 0; k < 3; k++) ptensor[k * 224 * 224 + yy * 224 + xx] = lb[(yy * 224 + xx) * 3 + k] / 255.0f;
         if (!pl_infer(&c->preq, pl_model, ptensor, 3, 224, 224, rows, 300 * 6)) continue;
         double sxm = (double)nw / vw, sym = (double)nhh / vh;
+        int found = 0;
         for (int r = 0; r < 300 && fr.n < PL_MAX; r++) {
             const float *q = rows + r * 6;
             if (q[4] < 0.35f) continue;
@@ -145,6 +157,7 @@ static int pl_infer_probe(void *pad, ProbeInfo *info, void *data) {
             int ix1 = (int)fmax(0, floor(bx1)), iy1 = (int)fmax(0, floor(by1));
             int ix2 = (int)fmin(c->W, ceil(bx2)), iy2 = (int)fmin(c->H, ceil(by2));
             if (ix2 - ix1 < 2 || iy2 - iy1 < 2) continue;
+            found = 1;  /* detection succeeded even if OCR fails or returns blank */
             PlateItem *it = &fr.p[fr.n];
             it->x = ix1; it->y = iy1; it->w = ix2 - ix1; it->h = iy2 - iy1; it->conf = q[4];
             __atomic_add_fetch(&pl_plates, 1, __ATOMIC_RELAXED);
@@ -173,13 +186,16 @@ static int pl_infer_probe(void *pad, ProbeInfo *info, void *data) {
                 }
             }
         }
+        unsigned long long tid;
+        if ((found || fr.n < PL_MAX) && track_of(rm, (guint)hb[v].parent, &tid))
+            fr.checks[fr.nchecks++] = (PlateCheck){tid, found};
     }
     free(ptensor); free(otensor); free(rows); free(lb); free(oc);
     gst_video_meta_unmap(vm, 1, info_uv);
     gst_video_meta_unmap(vm, 0, info_y);
-    if (fr.n) {
+    if (fr.n || fr.nchecks) {
         while (__atomic_exchange_n(&c->lock, 1, __ATOMIC_ACQUIRE)) ;
-        c->ring[c->w++ % FRING] = fr;
+        pl_copy_frame(&c->ring[c->w++ % FRING], &fr);
         __atomic_store_n(&c->lock, 0, __ATOMIC_RELEASE);
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -191,19 +207,23 @@ static int pl_json_probe(void *pad, ProbeInfo *info, void *data) {  /* "cplates"
     PlInfCtx *c = data;
     void *buffer = info->data;
     long long pts = buf_pts(buffer);
-    PlateFrame copy; copy.n = 0;
+    PlateFrame copy; copy.n = copy.nchecks = 0;
     while (__atomic_exchange_n(&c->lock, 1, __ATOMIC_ACQUIRE)) ;
     for (int i = 0; i < FRING; i++)
-        if (c->ring[i].pts == pts && c->ring[i].n > 0) { copy = c->ring[i]; c->ring[i].n = 0; break; }
+        if (c->ring[i].pts == pts && (c->ring[i].n || c->ring[i].nchecks)) {
+            pl_copy_frame(&copy, &c->ring[i]);
+            c->ring[i].n = c->ring[i].nchecks = 0;
+            break;
+        }
     __atomic_store_n(&c->lock, 0, __ATOMIC_RELEASE);
-    if (!copy.n) return PROBE_OK;
+    if (!copy.n && !copy.nchecks) return PROBE_OK;
     void *meta = 0;
     gst_buffer_foreach_meta(buffer, find_json_meta, &meta);
     if (!meta) return PROBE_OK;
     char **msgp = (char **)((unsigned char *)meta + 16);
     const char *old = *msgp;
     if (!old) return PROBE_OK;
-    long len = (long)strlen(old), cap = len + 64 + (long)copy.n * (555 * 12 + 160);
+    long len = (long)strlen(old), cap = len + 96 + (long)copy.nchecks * 40 + (long)copy.n * (555 * 12 + 160);
     char *out = g_malloc((unsigned long)cap), *p = out;
     long k = len - 1; while (k > 0 && old[k] != '}') k--;
     memcpy(p, old, (size_t)k); p += k;
@@ -214,7 +234,10 @@ static int pl_json_probe(void *pad, ProbeInfo *info, void *data) {  /* "cplates"
         for (int q = 0; q < 15 * 37; q++) p += sprintf(p, "%s%.6g", q ? "," : "", it->ocr[q]);
         p += sprintf(p, "]}");
     }
-    p += sprintf(p, "]}");
+    p += sprintf(p, "],\"plate_checks\":{");
+    for (int j = 0; j < copy.nchecks; j++)
+        p += sprintf(p, "%s\"%llu\":%s", j ? "," : "", copy.checks[j].track, copy.checks[j].found ? "true" : "false");
+    p += sprintf(p, "}}");
     *msgp = out;
     g_free((void *)old);
     return PROBE_OK;

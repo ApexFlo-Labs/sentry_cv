@@ -109,7 +109,7 @@ class ClearFaceGate:
         return e / max(1e-12, float(np.linalg.norm(e)))
 
     def keep(self, candidate):
-        info = self.side.get(tuple(candidate.get("face_box") or ()))
+        info = candidate["face_info"] if "face_info" in candidate else self.side.get(tuple(candidate.get("face_box") or ()))
         if info is None or info[0] is None or candidate.get("image") is None:
             self.counts["no_landmarks_kept"] += 1
             return True
@@ -133,3 +133,61 @@ class ClearFaceGate:
             print(f"{time.strftime('%T')} clear-face gate: {dict(self.counts)}; mirror median "
                   f"{float(np.median([h[0] for h in self.hist])):.2f}", flush=True)
         return keep
+
+
+class CrossingFaceExtractor:
+    """Run the packaged SCRFD on a crossing person's original pixels on demand."""
+
+    def __init__(self, path, extractor, gate):
+        from copy import copy
+        self.path, self.gate = path, gate
+        # Share WHENet, while keeping this one-frame evaluation out of the scheduler.
+        self.extractor = copy(extractor)
+        self.extractor._suppressions = {}
+        self.model = None
+
+    def __call__(self, crop, bounds, track_id, minimum_width, other_people):
+        import cv2
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from pipeline.dlstreamer_bridge import DlsFaceCandidate
+
+        if self.model is None:
+            import openvino as ov
+            self.model = ov.Core().compile_model(self.path, "CPU", {"INFERENCE_NUM_THREADS": 1})
+        height, width = crop.shape[:2]
+        scale = 320 / max(height, width)
+        w, h = max(1, round(width * scale)), max(1, round(height * scale))
+        x, y = (320 - w) // 2, (320 - h) // 2
+        image = np.zeros((320, 320, 3), np.uint8)
+        image[y:y+h, x:x+w] = cv2.resize(crop, (w, h))
+        rows = np.asarray(self.model([image.transpose(2, 0, 1)[None]])[0]).reshape(6, 6)
+        if not np.isfinite(rows).all() or rows[0, 4] < .55:
+            return None
+        offset, scales = np.array([x, y]), np.array([w / width, h / height])
+        corners = (rows[0, :4].reshape(2, 2) - offset) / scales
+        box = tuple(np.rint(np.clip(corners, [0, 0], [width, height])).astype(int).ravel())
+        if box[2] - box[0] < minimum_width or box[3] <= box[1]:
+            return None
+        lm = ((rows[1:, :2] + rows[1:, 2:4]) / 2 - offset) / scales
+        if np.any(lm < 0) or np.any(lm >= [width, height]) or np.linalg.norm(lm[0] - lm[1]) < 1:
+            return None
+        origin = np.array(bounds[:2])
+        absolute_box = tuple((np.array(box).reshape(2, 2) + origin).ravel())
+        cx, cy = (np.array(absolute_box).reshape(2, 2)).mean(axis=0)
+        if any(left <= cx <= right and top <= cy <= bottom for left, top, right, bottom in other_people):
+            return None
+        confidence = float(rows[0, 4])
+        candidate = DlsFaceCandidate(box, np.empty(0, np.float32), confidence, int(track_id))
+        self.extractor.prepare(True, [candidate])
+        samples = self.extractor.extract(crop, [SimpleNamespace(metadata={"track_id": int(track_id)})])
+        if not samples:
+            return None
+        aligned = aligned_face(crop, bounds, lm + origin, bounds)
+        vector = self.gate._emb(aligned).astype(np.float32)
+        if vector.size != 512 or not np.isfinite(vector).all() or not np.any(vector):
+            return None
+        self.gate.side[absolute_box] = (lm + origin, confidence, bounds)
+        while len(self.gate.side) > 512:
+            self.gate.side.popitem(last=False)
+        return replace(samples[0], bbox=absolute_box, embedding=vector)

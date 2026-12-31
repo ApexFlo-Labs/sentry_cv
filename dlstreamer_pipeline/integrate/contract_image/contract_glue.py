@@ -78,7 +78,7 @@ def child(module, function, *args):
     enable_crash_report()
     die_with_parent()
     install_shared_memory()  # same shared-memory backing as the worker's main process (DLS_SHM_DIR)
-    if module == "event_worker_shm":  # V8's shared_core caches in /tmp/ov_cache: outside the contract's writable mounts,
+    if module in {"event_worker_shm", "passage_worker"}:  # V8's shared_core caches in /tmp/ov_cache: outside the contract's writable mounts,
         here = os.path.dirname(os.path.abspath(__file__))  # and N processes writing the same blobs race each other
         sys.path.insert(0, os.path.join(here, "v8code"))
         from detectors.backends import openvino_detector

@@ -233,21 +233,11 @@ REVISION_CODE = """
         log(f"{c['name']}: restarting its event process ({why}); other cameras not touched")
         stop_events(c, lambda: start_events(c))
 
-    def detach_source(c):
-        if c["bin"] is None:
-            return
-        src = c["bin"].get_static_pad("src")
-        c["bin"].set_state(Gst.State.NULL)
-        src.unlink(c["sink"])
-        c["bin"].get_static_pad("fire").unlink(c["fsink"])
-        pipeline.remove(c["bin"])
-        c["bin"], c["sink"], c["fsink"] = None, None, None
-
     def remove_camera(c):
         \"\"\"CONTRACT (live remove): only this camera stops; its branch stays idle for the next camera added.\"\"\"
         c["active"] = False
         cams.remove(c)
-        detach_source(c)
+        source_teardown.begin(c)
         name = c["name"]
 
         def gone():
@@ -333,7 +323,7 @@ REVISION_CODE = """
 
     def add_camera(worker):
         \"\"\"CONTRACT (live add): the new camera gets a free idle branch or a new one; the other cameras are not touched.\"\"\"
-        free = [s for s in slots if s.get("free")]
+        free = [s for s in slots if s.get("free") and not source_teardown.busy(s)]
         if free:
             c = free[0]
             how = f"idle branch {c['n']} reused"

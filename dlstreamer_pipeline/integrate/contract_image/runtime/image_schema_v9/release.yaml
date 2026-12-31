@@ -15,6 +15,14 @@ capabilities:
   wire_schema_version: '9.0'
   multi_box_delivery: '9.0'
   delivery_agent_protocol: '9.0'
+  detection_thresholds:
+    manual_overrides: true
+    defaults:
+      object_detection: "30%"
+      plate_detection: "35%"
+      plate_ocr: "70%"
+      face_quality: "30–40% (adaptive)"
+      face_width: "32 px balanced · 28–48 px adaptive"
   face_enrollment: '1.0'
 changes:
 - all_contract_wire_multi_box_and_handoff_versions_9.0

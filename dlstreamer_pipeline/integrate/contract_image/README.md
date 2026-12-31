@@ -47,6 +47,14 @@ in the image but not used: the V8 supervisor runs instead (it also handles per-c
 Not changed: her models, her policy (body/gait 0.7 frames/s, scene every 7th identity frame,
 plates 1 read OCR >= 0.40), and her V8 code copy.
 
+## Gate vehicle photo retry
+
+Cameras configured for vehicle entry/exit and polygon ANPR can retry plate detection once on a saved vehicle crop.
+The native detector reports a hit or miss for each track it evaluated. Only an explicit miss and an admitted polygon
+photo make the retry eligible. A skipped frame or a detected plate with unreadable text does not trigger it.
+The camera uses a bounded background worker on the NPU. A recovered candidate follows the normal plate confirmation
+and evidence rules and retains the original capture time. Set `SENTINEL_ANPR_PHOTO_RETRY=0` to disable the retry.
+
 ## V9 delivery and enrollment recovery
 
 Scene windows count toward the replaceable queue budget and can be evicted under pressure. Each window is a
@@ -74,3 +82,9 @@ OS, DL Streamer 2026.2, OpenVINO 2026.2, GPU/NPU user space and uid 10001; C par
 `~/Documents/sentry_cv`): `contract_tests.py`, `revision_per_camera_test.py`, `camera_types_test.py`,
 `desired_inputs_test.py`, `delivery_faults_test.py` (+ `fault_agent.py`), `face_collect.py` +
 `face_reference_check.py` + `face_compare.py`, `semantics_check.py`, `limits_test.py`. Results: `RESULTS.md`.
+
+### Warehouse crossing photos
+
+The V9 build also assembles the warehouse camera engine. The warehouse launcher selects it by supplying a writable, persistent `SENTINEL_PLATE_JOB_DIR`. Vehicle line crossings use the bottom midpoint of the tracked box. Plate recognition uses a saved photo when the box center enters the ANPR polygon. With `SENTINEL_GATE_SNAP_FALLBACK=1`, the crossing photo can supply a plate if the zone photo is unreadable or the passage ends without a zone photo.
+
+Set `SENTINEL_ENTRY_FACES_ONLY=1` for the warehouse entry workflow. Camera .88 uses two SCRFD 320 passes on the saved person crop, one on the full crop and one on its upper half. The zone photo is tried first and the crossing photo second. Exits retain their evidence. CV writes crossing reviews to `/run/face-passages` by default. Set `SENTINEL_FACE_REVIEW_DIR` on the CV process to use another writable directory. To expose reviews to the existing warehouse API, mount its `/warehouse/face-passages` directory at the CV review path.

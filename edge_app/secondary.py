@@ -45,7 +45,7 @@ def _letterbox(image: np.ndarray, size: int):
     return canvas, scale, pad_x, pad_y
 
 
-class SecondaryModels:
+class PlateModels:
     def __init__(self, config: dict):
         import openvino as ov
         from openvino import Layout, Type
@@ -77,6 +77,44 @@ class SecondaryModels:
         self.plate_size = int(config.get("plate_size", 224))
         self.plate_confidence = float(config.get("plate_confidence", 0.35))
         self.ocr_confidence = float(config.get("ocr_confidence", 0.4))
+
+    def detect_plate(self, vehicle: np.ndarray) -> list[dict]:
+        canvas, scale, pad_x, pad_y = _letterbox(vehicle, self.plate_size)
+        rows = np.asarray(self.plate([canvas[None]])[self.plate_output])[0]
+        height, width = vehicle.shape[:2]
+        output = []
+        for row in rows:
+            confidence = float(row[4])
+            if confidence < self.plate_confidence:
+                break
+            x1 = int(max(0, min(width, (row[0] - pad_x) / scale)))
+            y1 = int(max(0, min(height, (row[1] - pad_y) / scale)))
+            x2 = int(max(0, min(width, (row[2] - pad_x) / scale)))
+            y2 = int(max(0, min(height, (row[3] - pad_y) / scale)))
+            if x2 > x1 and y2 > y1:
+                output.append({"bbox": [x1, y1, x2, y2], "confidence": confidence})
+        return output
+
+    def read_plate(self, crop: np.ndarray) -> tuple[str, float]:
+        rgb = cv2.cvtColor(cv2.resize(crop, (128, 64)), cv2.COLOR_BGR2RGB)
+        tensor = rgb.astype(np.float32).transpose(2, 0, 1)[None]
+        scores = np.asarray(self.ocr([tensor])[self.ocr_output], dtype=np.float64)
+        if scores.ndim == 3:
+            scores = scores[0]
+        # The OCR model already ends in SoftMax, so these scores are probabilities.
+        probabilities = scores
+        indices = np.argmax(probabilities, axis=-1)
+        keep = indices != ALPHABET.index("_")
+        text = _indian_plate_text(indices)
+        if not np.any(keep):
+            return text, 0.0
+        selected = probabilities[np.arange(len(indices))[keep], indices[keep]]
+        return text, float(np.exp(np.mean(np.log(np.clip(selected, 1e-12, 1.0)))))
+
+
+class SecondaryModels(PlateModels):
+    def __init__(self, config: dict):
+        super().__init__(config)
         self.face = self.body = self.gait = self.scene = None
         devices = {
             "face_detector": str(config.get("face_detector_device", "CPU")),
@@ -112,7 +150,7 @@ class SecondaryModels:
         for model in (self.face, self.body, self.gait, self.scene):
             if model is not None and hasattr(model, "warmup"):
                 model.warmup()
-        enabled = [f"plate={plate_device}", f"ocr={ocr_device}"]
+        enabled = [f"plate={config.get('plate_device', 'CPU')}", f"ocr={config.get('ocr_device', 'CPU')}"]
         if self.face is not None:
             enabled.extend((f"face-detect={devices['face_detector']}", "face-embed=NPU"))
         if self.body is not None:
@@ -122,39 +160,6 @@ class SecondaryModels:
         if self.scene is not None:
             enabled.append("scene=NPU")
         log.info("secondary ready: %s", " ".join(enabled))
-
-    def detect_plate(self, vehicle: np.ndarray) -> list[dict]:
-        canvas, scale, pad_x, pad_y = _letterbox(vehicle, self.plate_size)
-        rows = np.asarray(self.plate([canvas[None]])[self.plate_output])[0]
-        height, width = vehicle.shape[:2]
-        output = []
-        for row in rows:
-            confidence = float(row[4])
-            if confidence < self.plate_confidence:
-                break
-            x1 = int(max(0, min(width, (row[0] - pad_x) / scale)))
-            y1 = int(max(0, min(height, (row[1] - pad_y) / scale)))
-            x2 = int(max(0, min(width, (row[2] - pad_x) / scale)))
-            y2 = int(max(0, min(height, (row[3] - pad_y) / scale)))
-            if x2 > x1 and y2 > y1:
-                output.append({"bbox": [x1, y1, x2, y2], "confidence": confidence})
-        return output
-
-    def read_plate(self, crop: np.ndarray) -> tuple[str, float]:
-        rgb = cv2.cvtColor(cv2.resize(crop, (128, 64)), cv2.COLOR_BGR2RGB)
-        tensor = rgb.astype(np.float32).transpose(2, 0, 1)[None]
-        scores = np.asarray(self.ocr([tensor])[self.ocr_output], dtype=np.float64)
-        if scores.ndim == 3:
-            scores = scores[0]
-        # The OCR model already ends in SoftMax, so these scores are probabilities.
-        probabilities = scores
-        indices = np.argmax(probabilities, axis=-1)
-        keep = indices != ALPHABET.index("_")
-        text = _indian_plate_text(indices)
-        if not np.any(keep):
-            return text, 0.0
-        selected = probabilities[np.arange(len(indices))[keep], indices[keep]]
-        return text, float(np.exp(np.mean(np.log(np.clip(selected, 1e-12, 1.0)))))
 
 
 class SecondaryPipeline:

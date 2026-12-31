@@ -214,6 +214,8 @@ def main():
         sec_shared.CONFIG.update(body_reid_enabled=False, gait_enabled=False, scene_enabled=False)  # served to her rules by the model server
         publish_shared.write = lambda key, payload: plate_sink[0](key, payload) if plate_sink else None
     pipeline = Gst.parse_launch(" ".join(parts))
+    from source_teardown import SourceTeardown
+    source_teardown = SourceTeardown(pipeline, log)
     loop = GLib.MainLoop()
     status, stalled = [0], [0]
     import ctypes
@@ -430,17 +432,11 @@ def main():
             return False
 
     def remove(cam, why):
-        t0 = time.time()
-        src = cam["bin"].get_static_pad("src")
-        cam["bin"].set_state(Gst.State.NULL)
-        src.unlink(cam["sink"])
-        cam["bin"].get_static_pad("fire").unlink(cam["fsink"])
-        pipeline.remove(cam["bin"])
-        cam["bin"], cam["sink"], cam["fsink"] = None, None, None
+        source_teardown.begin(cam)
         cam["retry_at"] = time.time() + cam["wait"]
         cam["wait"] = min(10, cam["wait"] * 2)
         send(cam, ("status", "unavailable", "stream_disconnected"), droppable=False)
-        log(f"{cam['name']}: removed ({why}) in {(time.time() - t0) * 1000:.0f} ms")
+        log(f"{cam['name']}: detaching source ({why})")
 
     def watchdog():
         now = time.time()
@@ -453,6 +449,8 @@ def main():
                     send(cam, ("status", "healthy", "none"), droppable=False)
             cam["in_last_seen"] = frames_in
         for cam in cams:
+            if source_teardown.busy(cam):
+                continue
             if cam["bin"] is None:
                 if now >= cam["retry_at"]:
                     if stream_ready(cam["url"]):
@@ -740,6 +738,8 @@ def main():
 
     def on_error(_bus, message):
         err, debug = message.parse_error()
+        if source_teardown.owns(message.src):
+            return
         path = message.src.get_path_string()
         if not path.startswith(pipeline.get_path_string() + "/"):
             log(f"late error ignored, element already removed: {path}: {err.message}")

@@ -102,17 +102,21 @@ patch(root / "v8code" / "pipeline" / "dlstreamer_bridge.py", [
 patch(root / "v8code" / "pipeline" / "v8_events.py", [
     ('            "vector": np.asarray(vector, np.float32).copy(), "image": crop.copy(),\n',
      '            "vector": np.asarray(vector, np.float32).copy(), "image": crop.copy(),\n'
-     '            "face_box": tuple(int(round(v)) for v in box),  # face_patch.py: clear-face gate looks up its landmarks\n'),
+     '            "face_info": getattr(getattr(self, "_face_gate", None), "side", {}).get(tuple(int(round(v)) for v in box)),\n'),
     ('            if now < candidate["deadline"]:\n'
      '                continue\n',
      '            if now < candidate["deadline"]:\n'
      '                continue\n'
      '            gate = getattr(self, "_face_gate", None)  # face_patch.py: clear-face gate on the chosen face\n'
      '            if gate is not None and not gate.keep(candidate):\n'
-     '                self.face_candidates.pop(presence_id, None)\n'
-     '                if self.telemetry is not None:\n'
-     '                    self.telemetry.count("face_gate_dropped")\n'
-     '                continue\n'),
+     '                alternate = candidate.get("crossing_alternative")\n'
+     '                if alternate is not None and gate.keep(alternate):\n'
+     '                    candidate = alternate\n'
+     '                else:\n'
+     '                    self.face_candidates.pop(presence_id, None)\n'
+     '                    if self.telemetry is not None:\n'
+     '                        self.telemetry.count("face_gate_dropped")\n'
+     '                    continue\n'),
 ])
 patch(root / "event_worker_shm.py", [
     # landmarks, detector confidence and person box of each face, by its box (the gate needs them for the chosen face)
@@ -129,11 +133,17 @@ patch(root / "event_worker_shm.py", [
     ("    v8._gait_store = v8.gait  # T2 parity C: gait cleanup also on frames where her schedule sets v8.gait = None\n",
      "    v8._gait_store = v8.gait  # T2 parity C: gait cleanup also on frames where her schedule sets v8.gait = None\n"
      "    face_side = collections.OrderedDict()  # face_patch.py: face box -> (landmarks, detector confidence, person box)\n"
-     "    if face_extractor is not None and paths.get(\"model_server\") is not None:  # face_patch.py: clear-face gate\n"
-     "        from face_gate import ClearFaceGate\n"
+     "    def configure_face_gate(extractor):\n"
+     "        if extractor is None or paths.get(\"model_server\") is None:\n"
+     "            v8._face_gate = v8._crossing_face = None\n"
+     "            return\n"
+     "        from face_gate import ClearFaceGate, CrossingFaceExtractor\n"
      "        from model_server import Remote\n"
      "        _ada = Remote(\"face\", name, *paths[\"model_server\"])\n"
      "        _ada.rid = 1_000_000_000  # own request ids next to body/scene/gait on the same reply channel\n"
      "        v8._face_gate = ClearFaceGate(_ada, face_side)\n"
+     "        v8._crossing_face = CrossingFaceExtractor(os.path.join(here, 'facecmp/models/scrfd_top1lm_u8.xml'), extractor, v8._face_gate)\n"
+     "    configure_face_gate(face_extractor)\n"
+     "    if v8._face_gate is not None:\n"
      "        print(f\"{time.strftime('%T')} {name}: clear-face gate on (mirror + detector confidence, top 60 % per camera)\", flush=True)\n"),
 ])

@@ -300,9 +300,9 @@ patch(root / "integrate9.py", [
     ("    def remove(cam, why):\n",
      "    def remove(cam, why, reason=\"stream_disconnected\"):  # T2 parity G: reason for the camera's health\n"),
     ("        send(cam, (\"status\", \"unavailable\", \"stream_disconnected\"), droppable=False)\n"
-     "        log(f\"{cam['name']}: removed ({why}) in {(time.time() - t0) * 1000:.0f} ms\")\n",
+     "        log(f\"{cam['name']}: detaching source ({why})\")\n",
      "        send(cam, (\"status\", \"unavailable\", reason), droppable=False)\n"
-     "        log(f\"{cam['name']}: removed ({why}) in {(time.time() - t0) * 1000:.0f} ms\")\n"),
+     "        log(f\"{cam['name']}: detaching source ({why})\")\n"),
     ("    def on_error(_bus, message):\n",
      "    def name_video_format(cam):\n"
      "        \"\"\"T2 parity G: log the camera's video format (ffprobe, background thread; not for tcp:// sources).\"\"\"\n"

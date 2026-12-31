@@ -12,7 +12,9 @@ import os
 import re
 import statistics
 import time
+from queue import Empty
 from time import perf_counter
+from types import SimpleNamespace
 from typing import Any
 import uuid
 
@@ -71,9 +73,11 @@ class V8EventPipeline:
     def __init__(self, camera_id: str, config: dict[str, Any], *, scene=None, body=None,
                  gait=None, telemetry=None, stream_session_id: str | None = None,
                  handoff_client: V8HandoffClient | None = None):
+        self.photo_retry = None
         self.camera_id = camera_id
         self.config = (config.get("analytics") or {}).get("v8_events", {}).get("v8") or {}
         self.bindings = list(self.config["bindings"])
+        self.gate_anpr_bindings = self._gate_anpr_bindings()
         geometry = self.config.get("geometry") or {}
         self.zones = {item["id"]: item for item in geometry.get("zones") or []}
         self.lines = {item["id"]: item for item in geometry.get("counting_lines") or []}
@@ -135,6 +139,8 @@ class V8EventPipeline:
         self._publish_policy()
 
     def close(self):
+        if self.photo_retry is not None:
+            self.photo_retry.close()
         worker = getattr(self, "_gait_worker", None)
         if worker is not None:
             worker.shutdown(wait=True, cancel_futures=True)
@@ -155,10 +161,12 @@ class V8EventPipeline:
         for candidate in self.face_candidates.values():
             candidate["deadline"] = now
         self._flush_face_candidates(now)
+        previous_bindings = {b["use_case_id"]: b for b in self.bindings}
         previous_zones = self.zones
         previous_lines = self.lines
         self.config = updated
         self.bindings = list(updated["bindings"])
+        self.gate_anpr_bindings = self._gate_anpr_bindings()
         geometry = updated.get("geometry") or {}
         self.zones = {item["id"]: item for item in geometry.get("zones") or []}
         self.lines = {item["id"]: item for item in geometry.get("counting_lines") or []}
@@ -172,6 +180,9 @@ class V8EventPipeline:
         }
         binding_by_id = {item["use_case_id"]: item for item in self.bindings}
         for state in self.presences.values():
+            for key in list(state.get("plate_attempts", {})):
+                if previous_bindings.get(key) != binding_by_id.get(key):
+                    state["plate_attempts"].pop(key)
             owner = state["owner"]
             replacement = None if owner is None else binding_by_id.get(owner["use_case_id"])
             if replacement is not None and replacement["app"] != owner["app"]:
@@ -207,7 +218,7 @@ class V8EventPipeline:
             box = state["box"]
             point = ((box[0] + box[2]) / (2 * width), box[3] / height)
             containing = {zone_id for zone_id, zone in self.zones.items() if inside(point, zone["poly"])}
-            state["owner"] = self._owner(state["kind"], containing, box, width, height)
+            state["owner"] = self._owner(state["kind"], containing, box, width, height, state.get("confidence", 0))
         enabled_ids = set(binding_by_id)
         if changed_zones or changed_lines:
             # Measurements and negative-confirmation state from the old view
@@ -230,6 +241,8 @@ class V8EventPipeline:
             self.hazards = {key: value for key, value in self.hazards.items() if key[0] in enabled_ids}
 
     def _emit_material_change_presence(self, state, owner, now) -> None:
+        if owner["app"] in {"person_presence", "vehicle_presence"} and state.get("confidence", 0) < owner.get("minimum_confidence", 0):
+            return
         frame_size = state.get("frame_size")
         if frame_size is None:
             return
@@ -450,10 +463,141 @@ class V8EventPipeline:
         point = (cx / width, cy / height)
         return {zone_id for zone_id, zone in self.zones.items() if inside(point, zone["poly"])}
 
-    def _owner(self, kind, containing, box, width, height):
+    def _gate_anpr_bindings(self):
+        if not any(b["app"] == "vehicle_entry_exit_counts" for b in self.bindings):
+            return []
+        return [b for b in self.bindings if b["app"] == "anpr" and b["scope"] == "geometry"]
+
+    def _gate_vehicle_photo(self, packet, state, now, frame_id, confirmed=True):
+        """Publish an original vehicle crop on zone entry and on material improvements."""
+        if not self.gate_anpr_bindings:
+            return
+        height, width = packet.frame.shape[:2]
+        zones = self._anpr_zones(state["box"], width, height)
+        binding = next((b for b in self.gate_anpr_bindings if self._matches(b, "vehicle", zones)), None)
+        if binding is None:
+            state.pop("gate_photo", None)
+            return
+        key = (binding["use_case_id"], self.config["config_revision"], state["track_id"])
+        prior = state.get("gate_photo")
+        if not prior or prior["key"] != key:
+            prior = state["gate_photo"] = {"key": key, "checked": None, "score": None}
+        if self.photo_retry is not None and state.get("anpr_retry_used") != key:
+            primary = packet.analytics_state.get("plate_checks", {}).get(state["track_id"])
+            if primary is True or any(p.model_name == "license_plate" and str(p.parent_id) == state["track_id"]
+                                      for p in packet.detections):
+                state["anpr_retry_used"] = key
+                prior.pop("retry_photo", None)
+            elif primary is False:
+                prior["detector_missed"] = True
+            self._submit_gate_retry(state, prior)
+        if not confirmed:
+            return
+        if prior["checked"] is not None and now - prior["checked"] < 0.5:
+            return
+        prior["checked"] = now
+        crop, bounds = self._crop(packet.frame, state["box"])
+        if crop is None or not crop.size:
+            return
+        # Score a small preview, but retain the original-resolution crop. A detected
+        # plate on this vehicle is stronger evidence than texture on its body.
+        h, w = crop.shape[:2]
+        sample = cv2.resize(crop, (min(w, 160), min(h, 160)), interpolation=cv2.INTER_AREA)
+        score = (0.25 * min(1.0, w / 640) + 0.20 * min(1.0, self._plate_sharpness(sample) / 150))
+        for plate in packet.detections:
+            if plate.model_name != "license_plate" or str(plate.parent_id) != state["track_id"]:
+                continue
+            x, y, right, bottom = map(int, plate.bbox)
+            if not (bounds[0] <= x < right <= bounds[2] and bounds[1] <= y < bottom <= bounds[3]):
+                continue
+            patch = crop[y-bounds[1]:bottom-bounds[1], x-bounds[0]:right-bounds[0]]
+            score += 0.30 + 0.15 * min(1.0, (right-x)/140) + 0.10 * min(1.0, self._plate_sharpness(patch)/150)
+            break
+        if prior["score"] is not None and score < prior["score"] + 0.08:
+            return
+        event = self._event("object_present", now, frame_id, binding["use_case_id"],
+                            presence_id=state["id"], track_id=state["track_id"], object_type="vehicle",
+                            vehicle_type=state["vehicle_type"], reason="material_change",
+                            bbox_normalized=bbox_normalized(state["box"], width, height),
+                            confidence=max(0.0, min(1.0, state["confidence"])),
+                            first_seen_at=utc(state["first_seen"]), zone_episodes=self._episodes(state))
+        media = self._persist_gate_crop(event, frame_id, crop, bounds, packet.frame.shape, now)
+        if media is not None:
+            prior["score"] = score
+            if (self.photo_retry is not None and state.get("anpr_retry_used") != key
+                    and "retry_photo" not in prior):
+                self._remember_gate_photo(packet, event, frame_id, media[1], bounds, state, zones, prior, now)
+
+    def _persist_gate_crop(self, event, frame_id, crop, bounds, frame_shape, now):
+        try:
+            media = self._evidence(event, frame_id, crop, "subject_crop", bounds, frame_shape, now)
+        except (cv2.error, RuntimeError, OSError, ValueError) as exc:
+            logger.warning("Gate crop unavailable for frame %s: %s", frame_id, exc)
+            return None
+        if not media[1]:
+            return None
+        event["evidence_ids"] = [media[0]["evidence_id"]]
+        return media if self._persist(event, [media]) else None
+
+    def _remember_gate_photo(self, packet, event, frame_id, crop, bounds, state, zones, prior, now):
+        # Retry the admitted JPEG. Save its source frame for the plate_read evidence contract.
+        try:
+            if "gate_retry_jpeg" not in packet.analytics_state:
+                _, jpeg = self._evidence(event, frame_id, packet.frame, "frame", None, packet.frame.shape, now)
+                packet.analytics_state["gate_retry_jpeg"] = jpeg
+            full = packet.analytics_state["gate_retry_jpeg"]
+            if not full:
+                return
+            others = [tuple(d.bbox) for d in packet.detections
+                      if d.model_name == "vehicle" and d.class_name != "pedestrian"
+                      and str(d.metadata.get("track_id")) != state["track_id"]]
+            minimum = next(b.get("plate_detection_confidence") for b in self.bindings if b["use_case_id"]==prior["key"][0])
+            prior["retry_photo"] = dict(crop=crop, detector_minimum=minimum, frame=full, bounds=bounds, shape=packet.frame.shape,
+                                        frame_id=frame_id, captured_at=now, key=prior["key"],
+                                        session=self.session_id, presence=state["id"], zones=zones, others=others)
+            self._submit_gate_retry(state, prior)
+        except (ValueError, OSError, RuntimeError, cv2.error):
+            logger.exception("Could not retain optional ANPR retry frame %s", frame_id)
+
+    def _submit_gate_retry(self, state, prior):
+        if prior.get("detector_missed") and "retry_photo" in prior:
+            photo = prior.pop("retry_photo")
+            state["anpr_retry_used"] = prior["key"]
+            submitted = self.photo_retry.submit(photo)
+            state["anpr_retry_frame"] = photo["frame_id"] if submitted else None
+            if self.telemetry is not None:
+                self.telemetry.count("plate_photo_retry_submitted" if submitted else "plate_photo_retry_busy")
+
+    def _finish_gate_retries(self):
+        if self.photo_retry is None:
+            return
+        for photo, (box, text, confidence) in self.photo_retry.completed():
+            use_case, revision, track = photo["key"]
+            state = self.presences.get(photo["presence"])
+            if (photo["session"] != self.session_id or revision != self.config["config_revision"]
+                    or not state or state["track_id"] != track or state["lost"] or use_case in state["plates"]
+                    or state.get("anpr_retry_frame") != photo["frame_id"]):
+                continue
+            frame = cv2.imdecode(np.frombuffer(photo["frame"], np.uint8), cv2.IMREAD_COLOR)
+            if frame is None or frame.shape != photo["shape"]:
+                continue
+            captured, frame_id = photo["captured_at"], photo["frame_id"]
+            candidate = self._plate_candidate(SimpleNamespace(frame=frame), SimpleNamespace(bbox=box),
+                text, confidence, photo["zones"], captured, frame_id, frame_snapshot=frame)
+            attempt = self._plate_attempt(state, use_case, captured)
+            if frame_id in attempt["seen_ocr_observations"]:
+                continue
+            attempt["seen_ocr_observations"].add(frame_id)
+            attempt["candidates"].append(candidate)
+            attempt.update(last_frame=frame, last_frame_id=frame_id, last_captured_at=captured,
+                           last_bbox=box, last_frame_shape=frame.shape)
+            state["plate_outcomes"].discard(use_case)
+
+    def _owner(self, kind, containing, box, width, height, confidence=1.0):
         plate_zones = self._anpr_zones(box, width, height) if kind == "vehicle" else set()
         eligible = [item for item in self.bindings
                     if item["app"] in {"vehicle_presence", "person_presence", "person_identity", "anpr"}
+                    and (item["app"] not in {"vehicle_presence", "person_presence"} or confidence >= item.get("minimum_confidence", 0))
                     and self._matches(item, kind, plate_zones if item["app"] == "anpr" else containing)]
         eligible.sort(key=lambda item: (
             item["app"] not in {"vehicle_presence", "person_presence"},
@@ -789,6 +933,8 @@ class V8EventPipeline:
             if vector is not None:
                 state["body_vector"] = vector
                 state["last_body_at"] = now
+            if kind == "vehicle" and self.photo_retry is not None and state["hits"] < stable_hits:
+                self._gate_vehicle_photo(packet, state, now, frame_id, confirmed=False)
             if state["hits"] < stable_hits:
                 continue
             just_confirmed = not state.get("confirmed", False)
@@ -796,6 +942,11 @@ class V8EventPipeline:
             point = ((item.bbox[0] + item.bbox[2]) / (2 * width), item.bbox[3] / height)
             containing = {identifier for identifier, zone in self.zones.items() if inside(point, zone["poly"])}
             if recovered_from is not None:
+                state.pop("identity_binding", None)
+                if kind == "person":
+                    state["line_state"].clear()
+                    self.face_candidates.pop(state["id"], None)
+                    state["last_feature"].pop("face", None)
                 # A successful reassociation is evidence of real track
                 # fragmentation. A subject merely leaving the frame is not.
                 self.policy.observe_fragmentation(now)
@@ -810,7 +961,7 @@ class V8EventPipeline:
                                               last_seen_at=utc(previous_last_seen),
                                               zone_episodes=self._episodes(state)))
             if just_confirmed:
-                state["owner"] = self._owner(kind, containing, item.bbox, width, height)
+                state["owner"] = self._owner(kind, containing, item.bbox, width, height, item.confidence)
                 presence_zones = {zone_id for binding in self.bindings
                                   if binding["app"] in {"vehicle_presence", "person_presence"}
                                   and kind in binding["object_types"]
@@ -824,10 +975,18 @@ class V8EventPipeline:
                     state["episodes"][zone_id] = self._episode(zone_id, now, False)
             with self._measure("presence.zone_lifecycle"):
                 self._zones(packet, state, containing, point, now, frame_id)
+            if kind == "vehicle":
+                if recovered_from is not None and self.gate_anpr_bindings:
+                    state["line_state"].clear()
+                    state.pop("gate_photo", None)
+                    state.pop("anpr_retry_frame", None)
+                    state.pop("anpr_retry_used", None)
+                self._gate_vehicle_photo(packet, state, now, frame_id)
             with self._measure("line_crossing.policy"):
                 self._lines(packet, state, point, now, frame_id)
-            if state["owner"] is None:
-                state["owner"] = self._owner(kind, containing, item.bbox, width, height)
+            owner = state["owner"]
+            if owner is None or (owner["app"] in {"person_presence","vehicle_presence"} and item.confidence < owner.get("minimum_confidence",0)):
+                state["owner"] = self._owner(kind, containing, item.bbox, width, height, item.confidence)
             owner = state["owner"]
             if owner and (state["last_object"] == 0 or now - state["last_object"] >= 60):
                 with self._measure("object_presence.emission"):
@@ -836,13 +995,14 @@ class V8EventPipeline:
                 with self._measure("person_identity.policy"):
                     self._features(
                         packet, item, state, containing, face_by_track.get(track_id),
-                        vector, now, frame_id,
+                        vector, now, frame_id, detections,
                     )
         with self._measure("presence.loss_recovery"):
             self._lost_and_unknown(active_keys, now, tracker_keys)
         with self._measure("counting.policy"):
             self._counts(packet, detections, now, frame_id)
         with self._measure("anpr.policy"):
+            self._finish_gate_retries()
             self._plates(packet, now, frame_id)
         with self._measure("fire_smoke.policy"):
             self._hazards(packet, now, frame_id)
@@ -917,7 +1077,8 @@ class V8EventPipeline:
         boundary_margin = float(policy["boundary_margin"])
         bindings_by_zone = {}
         for binding in self.bindings:
-            if binding["app"] in {"vehicle_presence", "person_presence"} and state["kind"] in binding["object_types"]:
+            if (binding["app"] in {"vehicle_presence", "person_presence"} and state["kind"] in binding["object_types"]
+                    and state.get("confidence", 0) >= binding.get("minimum_confidence", 0)):
                 for zone_id in binding["geometry_ids"]:
                     bindings_by_zone.setdefault(zone_id, []).append(binding)
         for zone_id, bindings in bindings_by_zone.items():
@@ -969,6 +1130,8 @@ class V8EventPipeline:
         for binding in self.bindings:
             if binding["app"] not in {"line_crossing", "vehicle_entry_exit_counts", "people_entry_exit_counts"} or state["kind"] not in binding["object_types"]:
                 continue
+            if state.get("confidence", 0) < binding.get("minimum_confidence", 0):
+                continue
             for line_id in binding["geometry_ids"]:
                 line = self.lines[line_id]
                 a, b = line["a"], line["b"]
@@ -998,7 +1161,17 @@ class V8EventPipeline:
                                     direction=line["direction_mapping"][direction_raw], crossed_at=utc(now))
                 evidence = self._evidence(event, frame_id, packet.frame, "frame", None, packet.frame.shape, now)
                 event["evidence_ids"] = [evidence[0]["evidence_id"]]
-                self._persist(event, [evidence])
+                media = [evidence]
+                if binding["app"] == "vehicle_entry_exit_counts":
+                    crop, bounds = self._crop(packet.frame, state["box"])
+                    if crop is not None:
+                        subject = self._evidence(event, frame_id, crop, "subject_crop", bounds, packet.frame.shape, now)
+                        media.append(subject)
+                        event["evidence_ids"].append(subject[0]["evidence_id"])
+                if not self._persist(event, media):
+                    continue
+                if binding["app"] == "people_entry_exit_counts":
+                    state["person_crossing_frame"] = frame_id
                 state.setdefault("last_cross", {})[key] = now
                 self._trigger_scene(packet, binding["use_case_id"], event["observation_id"], now, frame_id)
 
@@ -1039,14 +1212,63 @@ class V8EventPipeline:
         return not (previous and (quality < previous[0] + improvement
                                  or now - previous[1] < self.feature_cooldown))
 
-    def _features(self, packet, item, state, containing, face, body_vector, now, frame_id):
+    def _person_zone_photo(self, packet, item, state, binding, now, frame_id):
+        """Keep a reviewable person capture even if no face passes the quality gates."""
+        crop, bounds = self._crop(packet.frame, item.bbox)
+        if crop is None or not crop.size:
+            return None
+        height, width = packet.frame.shape[:2]
+        event = self._event("object_present", now, frame_id, binding["use_case_id"],
+                            presence_id=state["id"], track_id=state["track_id"], object_type="person",
+                            vehicle_type=None, reason="material_change",
+                            bbox_normalized=bbox_normalized(bounds, width, height),
+                            confidence=max(0.0, min(1.0, float(item.confidence))),
+                            first_seen_at=utc(state["first_seen"]), zone_episodes=self._episodes(state))
+        if self._persist_gate_crop(event, frame_id, crop, bounds, packet.frame.shape, now) is not None:
+            return crop, bounds
+        return None
+
+    def _features(self, packet, item, state, containing, face, body_vector, now, frame_id, detections=()):
         bindings = [binding for binding in self.bindings if binding["app"] == "person_identity"
                     and self._matches(binding, "person", containing)]
-        if not bindings:
+        crossing = state.get("person_crossing_frame") == frame_id
+        zone_binding = next((b for b in bindings if b["scope"] == "geometry"
+                             and "adaface-ir101-v18.1" in b["embedding_profile_ids"]), None)
+        zone_capture = None
+        if zone_binding and any(b["app"] == "people_entry_exit_counts" for b in self.bindings):
+            key = (state["track_id"], self.config["config_revision"], zone_binding["use_case_id"])
+            if state.get("identity_zone_visit") != key:
+                zone_capture = self._person_zone_photo(packet, item, state, zone_binding, now, frame_id)
+                if zone_capture is not None:
+                    state["identity_zone_visit"] = key
+        else:
+            state.pop("identity_zone_visit", None)
+        if bindings:
+            binding = zone_binding or min(bindings, key=lambda value: value["use_case_id"])
+            state["identity_binding"] = binding["use_case_id"]
+        elif crossing:
+            enabled = [b for b in self.bindings if b["app"] == "person_identity"
+                       and "adaface-ir101-v18.1" in b["embedding_profile_ids"]]
+            binding = next((b for b in enabled if b["use_case_id"] == state.get("identity_binding")),
+                           enabled[0] if len(enabled) == 1 else None)
+            if binding is None:
+                return
+        else:
             return
-        binding = sorted(bindings, key=lambda value: value["use_case_id"])[0]
         profiles = set(binding["embedding_profile_ids"])
         identity_policy = self.policy.section("identity")
+        min_width = binding.get("face_min_width_px", identity_policy["face_emit_min_width_px"])
+        fallback = getattr(self, "_crossing_face", None)
+        if (crossing or zone_capture is not None) and face is None and fallback and "adaface-ir101-v18.1" in profiles:
+            try:
+                crop, bounds = zone_capture if zone_capture is not None else self._crop(packet.frame, item.bbox)
+                if crop is not None:
+                    others = [d.bbox for d in detections if d.class_name == "pedestrian"
+                              and str(d.metadata["track_id"]) != state["track_id"]]
+                    face = fallback(crop, bounds, state["track_id"], min_width, others)
+            except (ValueError, RuntimeError, OSError, Empty, cv2.error) as exc:
+                logger.warning("Gate face unavailable on %s for track %s: %s",
+                               self.camera_id, state["track_id"], exc)
         candidates = []
         face_width = (float(face.bbox[2] - face.bbox[0]) if face is not None else 0.0)
         # Native runtime FaceSample objects carry SixDRepNet pose quality. Keep
@@ -1054,13 +1276,18 @@ class V8EventPipeline:
         # adaptive pixel gate to the current production path.
         face_size_qualified = (
             face is not None
-            and (not hasattr(face, "pose_quality")
-                 or face_width >= float(identity_policy["face_emit_min_width_px"]))
+            and (("face_min_width_px" not in binding and not hasattr(face, "pose_quality"))
+                 or face_width >= min_width)
         )
         if (face is not None and "adaface-ir101-v18.1" in profiles
                 and face_size_qualified
-                and float(face.quality) >= float(identity_policy["face_min_quality"])):
+                and float(face.quality) >= float(binding.get("minimum_confidence", identity_policy["face_min_quality"]))):
             candidates.append(("face", face.embedding, float(face.quality), face.bbox, "adaface-ir101-v18.1", None))
+        if not bindings:
+            # Only the qualified face from this exact crossing frame can supplement
+            # the configured zone. Never expand the body or gait analysis area.
+            self._emit_feature_candidates(packet, state, binding, candidates, now, frame_id)
+            return
         if body_vector is not None and "transreid-ssl-v18.1" in profiles:
             body_crop, _ = self._crop(packet.frame, item.bbox)
             quality = self._body_quality(body_crop) if body_crop is not None else 0.0
@@ -1136,7 +1363,8 @@ class V8EventPipeline:
     def _emit_feature_candidates(self, packet, state, binding, candidates, now, frame_id):
         for kind, vector, quality, box, profile, sequence in candidates:
             previous = state["last_feature"].get(kind)
-            if not self._feature_due(state, kind, quality, now):
+            crossing_face = kind == "face" and state.get("person_crossing_frame") == frame_id
+            if not crossing_face and not self._feature_due(state, kind, quality, now):
                 continue
             if kind == "face":
                 self._offer_face_candidate(packet, state, binding, vector, quality, box, now, frame_id)
@@ -1159,14 +1387,18 @@ class V8EventPipeline:
 
     def _offer_face_candidate(self, packet, state, binding, vector, quality, box, now, frame_id):
         existing = self.face_candidates.get(state["id"])
-        if existing is not None and quality <= existing["quality"]:
-            return
+        in_zone = state.get("identity_zone_visit") == (state["track_id"], self.config["config_revision"], binding["use_case_id"])
+        crossing = state.get("person_crossing_frame") == frame_id and not in_zone
+        if existing is not None:
+            prior = existing.get("crossing_alternative") if crossing and not existing.get("crossing") else existing
+            if prior and crossing == bool(prior.get("crossing")) and quality <= prior["quality"]:
+                return
         crop, bounds = self._crop(packet.frame, self._face_bounds(packet.frame, box))
         if crop is None:
             return
         deadline = existing["deadline"] if existing is not None else now + self.face_selection_window
-        self.face_candidates[state["id"]] = {
-            "presence_id": state["id"], "track_id": state["track_id"],
+        candidate = {
+            "crossing": crossing, "presence_id": state["id"], "track_id": state["track_id"],
             "use_case_id": binding["use_case_id"], "quality": quality,
             # _crop returns a view. Keep only the selected original-pixel face
             # region instead of retaining the complete source frame through
@@ -1176,6 +1408,17 @@ class V8EventPipeline:
             "frame_id": frame_id, "captured_at": now, "deadline": deadline,
             "sample_reason": "first_qualified" if "face" not in state["last_feature"] else "quality_improved",
         }
+
+        if in_zone:
+            person, person_bounds = self._crop(packet.frame, state["box"])
+            if person is not None and person.size:
+                candidate["zone_person"] = (person.copy(), person_bounds)
+        if existing and not existing.get("crossing") and crossing:
+            existing["crossing_alternative"] = candidate
+        else:
+            if existing and not crossing:
+                candidate["crossing_alternative"] = existing if existing.get("crossing") else existing.get("crossing_alternative")
+            self.face_candidates[state["id"]] = candidate
 
     def _flush_face_candidates(self, now):
         for presence_id, candidate in list(self.face_candidates.items()):
@@ -1194,9 +1437,16 @@ class V8EventPipeline:
                                         candidate["captured_at"], presence_id, candidate["quality"])
             event["evidence_ids"] = [media[0]["evidence_id"]]
             event["embedding_ids"] = [embedding["embedding_id"]]
-            self._persist(event, [media], [embedding])
+            evidence = [media]
+            if "zone_person" in candidate:
+                person, bounds = candidate["zone_person"]
+                capture = self._evidence(event, candidate["frame_id"], person, "subject_crop", bounds,
+                                         candidate["frame_shape"], candidate["captured_at"])
+                event["evidence_ids"].append(capture[0]["evidence_id"])
+                evidence.append(capture)
+            admitted = self._persist(event, evidence, [embedding])
             state = self.presences.get(presence_id)
-            if state is not None:
+            if admitted and state is not None:
                 state["last_feature"]["face"] = (candidate["quality"], candidate["captured_at"])
             self.face_candidates.pop(presence_id, None)
 
@@ -1239,7 +1489,10 @@ class V8EventPipeline:
                                               track_id=state["track_id"], object_type=state["kind"],
                                               last_seen_at=utc(state["last_seen"]), zone_episodes=self._episodes(state),
                                               reason="unknown"))
-            if (state["missing_evaluations"] >= 2 and gap >= ended_after
+            # For gate evidence, a confirmed loss ends the passage. Reused
+            # tracker IDs and spatial guesses must not inherit a plate or photo.
+            gate_lost = state["kind"] == "vehicle" and self.gate_anpr_bindings and state["lost"]
+            if (state["missing_evaluations"] >= 2 and (gap >= ended_after or gate_lost)
                     and key not in tracker_keys):
                 for episode in state["episodes"].values():
                     episode["observation_state"] = "ended_unknown"
@@ -1292,7 +1545,7 @@ class V8EventPipeline:
                     item_kind = "person" if item.class_name == "pedestrian" else "vehicle"
                     key = (item_kind, str(item.metadata["track_id"]))
                     track_state = self.tracks.get(key)
-                    if item_kind != kind or track_state is None or not track_state.get("confirmed"):
+                    if item_kind != kind or track_state is None or not track_state.get("confirmed") or item.confidence < binding.get("minimum_confidence", 0):
                         continue
                     point = ((item.bbox[0] + item.bbox[2]) / (2 * width), item.bbox[3] / height)
                     if zone_id is None or inside(point, self.zones[zone_id]["poly"]):
@@ -1319,7 +1572,9 @@ class V8EventPipeline:
                 state["value"], state["sent"] = count, now
 
     def _plate_attempt(self, state, use_case_id, now):
+        binding = next((b for b in self.bindings if b["use_case_id"] == use_case_id), {})
         return state["plate_attempts"].setdefault(use_case_id, {
+            "minimum_confidence": binding.get("minimum_confidence"),
             "started": now, "provisional": False, "candidates": [],
             "seen_ocr_observations": set(),
             "last_frame": None, "last_frame_id": None, "last_captured_at": now,
@@ -1362,7 +1617,7 @@ class V8EventPipeline:
     def _best_plate_candidate(self, attempt):
         policy = self.policy.section("anpr")
         candidates = [candidate for candidate in (attempt.get("candidates") or [])
-                      if candidate["confidence"] >= float(policy["ocr_emit_min_confidence"])
+                      if candidate["confidence"] >= (float(policy["ocr_emit_min_confidence"]) if attempt.get("minimum_confidence") is None else attempt["minimum_confidence"])
                       and candidate["width"] >= float(policy["min_plate_width_px"])
                       and candidate["height"] >= float(policy["min_plate_height_px"])
                       and candidate["sharpness"] >= float(policy["min_sharpness"])
@@ -1472,7 +1727,7 @@ class V8EventPipeline:
             text = re.sub(r"[^A-Z0-9? -]", "", str(plate.metadata.get("ocr_text") or "").upper()).strip()[:32]
             containing = self._anpr_zones(state["box"], width, height)
             for binding in self.bindings:
-                if binding["app"] != "anpr" or not self._matches(binding, "vehicle", containing):
+                if binding["app"] != "anpr" or plate.confidence < binding.get("plate_detection_confidence", 0) or not self._matches(binding, "vehicle", containing):
                     continue
                 use_case_id = binding["use_case_id"]
                 attempt = self._plate_attempt(state, use_case_id, now)

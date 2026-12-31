@@ -12,11 +12,14 @@ import resource
 import sys
 
 ROOT = os.environ["DLS_INTEGRATE_ROOT"]  # .../chandana_optimization (her layout, setup_layout.sh)
-ENGINE = os.path.join(ROOT, "integrate", "integrate9.py")
+# The warehouse launcher supplies a persistent queue for saved-photo recognition.
+engine_file = "integrate9_passages.py" if os.getenv("SENTINEL_PLATE_JOB_DIR") else "integrate9.py"
+ENGINE = os.path.join(ROOT, "integrate", engine_file)
 GENERATED = os.environ.get("APEXFABRIC_GENERATED_DIR", "/tmp/sentinel/generated")
 
 # supervisor -> worker (V8 contract runtime) and delivery
-PASS = ["CAMERAS_FILE", "APEXFABRIC_CAMERA_READY_DIR", "APEXFABRIC_WORKER_STOP_FILE", "APEXFABRIC_STATE_ROOT",
+PASS = ["SENTINEL_ENTRY_FACES_ONLY", "SENTINEL_GATE_SNAP_FALLBACK",
+        "SENTINEL_PLATE_JOB_DIR", "SENTINEL_FACE_REVIEW_DIR", "CAMERAS_FILE", "APEXFABRIC_CAMERA_READY_DIR", "APEXFABRIC_WORKER_STOP_FILE", "APEXFABRIC_STATE_ROOT",
         "APEXFABRIC_GENERATED_DIR", "SNAPSHOT_ROOT", "SENTINEL_DELIVERY_AGENT_SOCKET", "SENTINEL_CV_HANDOFF_STATUS_PATH",
         "SENTINEL_TELEMETRY_INTERVAL_SECONDS", "ANALYTICS_EVENT_LOG_PATH", "EDGE_ID", "TZ",
         # her final switches (image ENV, see Dockerfile)
@@ -24,7 +27,7 @@ PASS = ["CAMERAS_FILE", "APEXFABRIC_CAMERA_READY_DIR", "APEXFABRIC_WORKER_STOP_F
         "PIX_ON_DEMAND", "PIX_LAZY", "PIX_HELD", "REGION_DECODE", "PKG_SHM", "VEH_MODEL", "CPU_OPT", "CPU_OPT_THREADS",
         "SCENE_DEVICE", "BODY_DEVICE", "GAIT_DEVICE", "HEAD_POSE_DEVICE", "WARMUP_S", "T_GAIT_SCALE", "SEC_NATIVE",
         # option A plate path (README "Plates inside the graph"); not set in the image, so its behaviour is unchanged
-        "PLATE_INLINE", "PLATE_SELECT", "PLATE_VEH_MIN_W", "PLATE_PREPROC", "PLATE_NIREQ", "OCR_NIREQ", "PLATE_INTERVAL",
+        "SENTINEL_ANPR_PHOTO_RETRY", "PLATE_INLINE", "PLATE_SELECT", "PLATE_VEH_MIN_W", "PLATE_PREPROC", "PLATE_NIREQ", "OCR_NIREQ", "PLATE_INTERVAL",
         "PLATE_C_EVERY", "PLATE_STATE", "PLATE_STABLE_S", "PLATE_CONFIRM_CONF", "PLATE_CHANGE", "PLATE_CHANGE_MOVE",
         "PLATE_CHANGE_GROW", "PLATE_CHANGE_MAX_S", "FACE_INTERVAL", "FIRE_DEVICE",
         # OpenCV image preparation (plate/OCR/fire crops) on the CPU, not OpenCL on the GPU (as T2; image ENV

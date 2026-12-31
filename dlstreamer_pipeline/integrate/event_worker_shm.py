@@ -161,6 +161,9 @@ def run(name, config, deployment_id, handoff_conn, inbox, stats, paths, face_int
     v8 = V8EventPipeline(name, config, scene=scene, body=body, gait=gait, telemetry=None,
                          handoff_client=V8HandoffClient(pkg_conn if pkg_conn is not None else handoff_conn, deployment_id, name))
     s = {k: i for i, k in enumerate(STATS)}
+    if os.getenv("PLATE_C") == "1" and os.getenv("SENTINEL_ANPR_PHOTO_RETRY", "1") == "1":
+        from gate_plate_retry import CapturedPlateRetry
+        v8.photo_retry = CapturedPlateRetry(here)
     secondary_policy = os.getenv("POLICY_SECONDARY_RATE") == "1"
     id_models = (v8.body, v8.gait, v8.scene)
     if os.getenv("NO_IDENTITY") == "1":  # DIAGNOSIS ONLY: body/gait/scene models never called
@@ -657,6 +660,7 @@ def run(name, config, deployment_id, handoff_conn, inbox, stats, paths, face_int
                         add("ms_wait_pixels", (t1 - t) * 1000)
                         packet = FramePacket(index=n, name=name, frame=frame, frame_observed_at=observed, frame_received_at=observed)
                         packet.detections = detections
+                        packet.analytics_state["plate_checks"] = msg.get("plate_checks", {})
                         packet.analytics_state["fire_smoke_evaluated"] = False
                         raw_boxes = [(d, (d.bbox[0] / width, d.bbox[1] / height, d.bbox[2] / width, d.bbox[3] / height))
                                      for d in detections if d.model_name == "vehicle" and d.class_name != "pedestrian"]

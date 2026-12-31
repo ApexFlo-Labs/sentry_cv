@@ -29,6 +29,7 @@ class Fake:
 
     def _persist(self, event, evidence):
         self.sent.append(event["direction"])
+        return True
 
     def _trigger_scene(self, *a):
         pass

@@ -42,14 +42,6 @@ patch(root / "integrate9.py", [
      "        if scene_windows.wants(cam):\n"
      "            scene_windows.link_source(Gst, pipeline, cam, cg, drop_eos, log)\n"
      "        cam[\"t0\"], cam[\"seen\"] = time.time(), False\n"),
-    ("        cam[\"bin\"].get_static_pad(\"fire\").unlink(cam[\"fsink\"])\n",
-     "        cam[\"bin\"].get_static_pad(\"fire\").unlink(cam[\"fsink\"])\n"
-     "        if cam[\"bin\"].get_static_pad(\"scene\") is not None:\n"
-     "            cam[\"bin\"].get_static_pad(\"scene\").unlink(cam[\"ssink\"])\n"),
-    ("        c[\"bin\"].get_static_pad(\"fire\").unlink(c[\"fsink\"])\n",
-     "        c[\"bin\"].get_static_pad(\"fire\").unlink(c[\"fsink\"])\n"
-     "        if c[\"bin\"].get_static_pad(\"scene\") is not None:\n"
-     "            c[\"bin\"].get_static_pad(\"scene\").unlink(c[\"ssink\"])\n"),
     # cameras at start: the ring + its C writer
     ("LAY[\"ps\"], LAY[\"pb\"], LAY[\"js\"], LAY[\"jb\"], LAY[\"fs\"], LAY[\"fb\"])\n"
      "        sinkpad = lambda name: ctypes.c_void_p(hash(pipeline.get_by_name(",

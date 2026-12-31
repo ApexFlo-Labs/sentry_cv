@@ -1,0 +1,752 @@
+--- a/integrate9.py
++++ b/integrate9.py
+@@ -139,7 +139,7 @@
+ BRANCH = f"{G}/app/secondary_branch_gates.py"
+ # PLATE_INLINE=1: plates as faces - plate gvadetect on the vehicle boxes of the native frame + OCR gvaclassify on the
+ # plate boxes, inside the graph (same frame as the vehicle, no frame copy); the Python plate branch is not built.
+-PLATE_INLINE = os.getenv("PLATE_INLINE") == "1"
++PLATE_INLINE = False  # Plate models run only on saved-photo requests.
+ TRACKER_TYPE = os.getenv("TRACKER_TYPE", "zero-term-imageless")  # tracking_patch.py (test switch)
+ PLATE_C = PLATE_INLINE and os.getenv("PLATE_C") == "1"  # anpr_patch.py: plate + OCR as a C step on NV12 crops (cplate.c)
+ PLATE_INTERVAL = int(os.getenv("PLATE_INTERVAL") or "10")  # every 10th frame = 1 frame/s at 10 fps (as the old branch)
+@@ -167,7 +167,8 @@
+ SEC_CAPS = "video/x-raw,format=BGRx" if SEC_NATIVE else "video/x-raw,format=BGRx,width=640,height=360"
+ # TEST switches (default unchanged = GPU): run the fire detector and/or SCRFD on the CPU to free GPU compute for the detector
+ FIRE_DEV = os.getenv("FIRE_DEVICE") or "GPU"
+-SEC_PROCESS = os.getenv("SEC_PROCESS") == "1" and os.getenv("NO_SECONDARY") != "1"
++ENABLE_LIVE_SECONDARY_PLATES = False
++SEC_PROCESS = ENABLE_LIVE_SECONDARY_PLATES and os.getenv("SEC_PROCESS") == "1"
+ IMG_SOCK = os.path.join(os.getenv("APEXFABRIC_STATE_ROOT", "/tmp"), "img.sock")
+ JPEG_OD = os.getenv("PIX_JPEG_OD") == "1"  # TEST: GPU JPEG only for frames the V8 process asks for (held GPU frames -> appsrc -> vajpegenc)
+ if os.getenv("PIX_JPEG") == "1" and not JPEG_OD:  # TEST: every frame JPEG-encoded on the GPU media engine; the C reader copies only the JPEG bytes
+@@ -217,17 +218,14 @@
+     def branch_parts(n, parts):  # CONTRACT (live add): one camera's branch; also built later for an added camera
+         parts.append(f"queue name=min{n} leaky=downstream max-size-buffers=4 ! {motion_gate.element(n)}gvadetect name=vdet{n} model={os.getenv("VEH_MODEL") or M + "/vehicle_v11_static.xml"} model-proc={P}/v11_model_proc.json "
+                      f"device=GPU pre-process-backend=va-surface-sharing model-instance-id=det-shared nireq=6 threshold=0.3 ! {Q} ! identity name=vd{n} silent=true ! {Q} ! "
+-                     f"{TRACKER_ELEMS} ! {Q} ! tee name=s{n} ! {PLATE_ELEMS.replace('@N@', str(n))}{Q} ! gvadetect name=sdet{n} model={HERE}/facecmp/models/scrfd_top1lm_u8.xml model-proc={HERE}/facecmp/scrfd_top1lm_proc.json "
+-                     f"{SCRFD_DEV} nireq=8 inference-region=roi-list object-class=person "
+-                     f"inference-interval={FACE_INTERVAL} threshold=0.55 model-instance-id=scrfdlm-shared ! {Q} ! identity name=lm{n} silent=true ! {Q} ! identity name=fs{n} silent=true ! {Q} ! identity name=hp{n} silent=true ! {Q} ! identity name=ae{n} silent=true "
+-                     f"! {Q} ! gvametaconvert name=mc{n} add-tensor-data={TENSORS} add-empty-results=true ! tee name=et{n} ! "
++                     f"{TRACKER_ELEMS} ! {Q} ! tee name=s{n} ! {PLATE_ELEMS.replace('@N@', str(n))}{Q} ! gvametaconvert name=mc{n} add-tensor-data={TENSORS} add-empty-results=true ! tee name=et{n} ! "
+                      f"queue max-size-buffers=4 ! fakesink name=evt{n} sync=false async=false enable-last-sample=false "
+                      f"et{n}. ! queue max-size-buffers=4 {'leaky=downstream ' if JPEG_OD else ''}! {PIXCONV}fakesink name=pix{n} sync=false async=false enable-last-sample=false")
+         if JPEG_OD:
+             parts.append(f"appsrc name=jsrc{n} is-live=true format=time do-timestamp=false block=false max-buffers=8 leaky-type=downstream "
+                          f"! queue name=jq{n} leaky=downstream max-size-buffers=4 max-size-bytes=0 max-size-time=0 ! vajpegenc quality=88 ! fakesink name=jpg{n} sync=false async=false enable-last-sample=false")
+         key = '{"key":%d}' % n  # Option 6's secondary branch (plates+OCR, body ReID, gait, scene; NPU), 1 frame/s per camera
+-        if os.getenv("NO_SECONDARY") != "1" and not PLATE_INLINE:  # NO_SECONDARY=1: TEST ONLY, measures the secondary branch's cost in the engine
++        if ENABLE_LIVE_SECONDARY_PLATES:  # NO_SECONDARY=1: TEST ONLY, measures the secondary branch's cost in the engine
+           if SEC_PROCESS:  # TEST: same branch, no Python in the engine: C probes hand frame + boxes to sec_process.py
+             parts.append(f"s{n}. ! queue leaky=downstream max-size-buffers=2 ! videorate drop-only=true skip-to-first=true max-rate=1 ! identity name=sst{n} silent=true "
+                          f"! vapostproc ! video/x-raw,format=BGRx,width=640,height=360 ! identity name=ssp{n} silent=true "
+@@ -268,15 +266,10 @@
+     cg.cgates_attach_dedup_real.argtypes = [ctypes.c_void_p]
+     cg.cgates_attach_face.argtypes = [ctypes.c_void_p, ctypes.c_int]
+     cg.cgates_attach_pose_direct.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+-    pose_device = os.getenv("POSE_DEVICE", "NPU")
+     for c in cams:
+         src = lambda name: ctypes.c_void_p(hash(pipeline.get_by_name(f"{name}{c['n']}").get_static_pad("src")))
+         cg.cgates_attach_dedup_real(src("vd"))  # really removes duplicates (rebuilds the analytics meta)
+         motion_gate.attach(pipeline, c, cg)  # T2 parity D
+-        cg.cgates_attach_face(src("fs"), int(os.getenv("GATE_FACE_MIN_PX", "28")))
+-        if not cg.cgates_attach_pose_direct(src("hp"), os.path.join(HERE, "models", "whenet_fp16.xml").encode(), pose_device.encode(), None):
+-            log(f"FATAL head-pose model failed to load on {pose_device}")
+-            sys.exit(4)
+     if PLATE_SELECT:  # plate detector only on vehicles big enough for a readable plate
+         cg.cplate_attach_select.argtypes = [ctypes.c_void_p, ctypes.c_int]
+         cg.cplate_attach_select.restype = ctypes.c_void_p
+@@ -307,21 +300,8 @@
+         log(f"plate C every {os.getenv('PLATE_C_EVERY') or 'off'}, change gate {'on' if os.getenv('PLATE_CHANGE') == '1' else 'off'}")
+         log(f"plate selection: plate detector on road vehicles >= {PLATE_VEH_MIN_W} px wide"
+             + (f"; plate state on: confirmed (OCR >= {confirm}, valid format) tracks skipped for {stable_s:.0f} s" if plate_state else ""))
+-    cg.cface_new.restype = ctypes.c_void_p
+-    cg.cface_attach_landmarks.argtypes = [ctypes.c_void_p] * 2
+-    cg.cface_attach_embed.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+-    cg.cface_attach_json.argtypes = [ctypes.c_void_p] * 2
+     ada = f"{SEC}/traffic-v11/face/openvino/adaface_ir101_int8.xml".encode()
+-    for c in cams:
+-        src = lambda name: ctypes.c_void_p(hash(pipeline.get_by_name(f"{name}{c['n']}").get_static_pad("src")))
+-        c["cface"] = ctypes.c_void_p(cg.cface_new())
+-        cg.cface_attach_landmarks(c["cface"], src("lm"))
+-        if not cg.cface_attach_embed(c["cface"], src("ae"), ada, os.getenv("ADA_DEVICE", "NPU").encode()):
+-            log("FATAL AdaFace failed to load")
+-            sys.exit(4)
+-        cg.cface_attach_json(c["cface"], src("mc"))
+-    log(f"Option 7 face path on {len(cams)} cameras: one SCRFD (box + 5 landmarks), C alignment + AdaFace, embeddings in JSON cfaces")
+-    log(f"Option 6 engine steps on {len(cams)} cameras: vehicle dedup, face size, head pose on {pose_device}")
++    log("Face detection and embeddings use saved person snapshots on demand")
+     cg.creader_new.restype = ctypes.c_void_p
+     cg.creader_new.argtypes = [ctypes.c_void_p] + [ctypes.c_long] * 6
+     cg.creader_attach.argtypes = [ctypes.c_void_p] * 4
+@@ -670,15 +650,7 @@
+         strip.strip_batch_meta(sinkpad("mc"))
+         c["evt"], c["pix"], c["fevt"] = g("evt"), g("pix"), g("fevt")
+         cg.cgates_attach_dedup_real(src("vd"))
+-        cg.cgates_attach_face(src("fs"), int(os.getenv("GATE_FACE_MIN_PX", "28")))
+-        if not cg.cgates_attach_pose_direct(src("hp"), os.path.join(HERE, "models", "whenet_fp16.xml").encode(), pose_device.encode(), None):
+-            raise RuntimeError("head-pose step not attached")
+-        motion_gate.attach(pipeline, c, cg)  # T2 parity D: same gate on a branch built live
+-        c["cface"] = ctypes.c_void_p(cg.cface_new())
+-        cg.cface_attach_landmarks(c["cface"], src("lm"))
+-        if not cg.cface_attach_embed(c["cface"], src("ae"), ada, os.getenv("ADA_DEVICE", "NPU").encode()):
+-            raise RuntimeError("AdaFace step not attached")
+-        cg.cface_attach_json(c["cface"], src("mc"))
++        motion_gate.attach(pipeline, c, cg)
+         if PLATE_SELECT:  # option A plate steps, as main() attaches them per camera (otherwise this camera reads no plates)
+             sel = cg.cplate_attach_select(src("pv"), PLATE_VEH_MIN_W)
+             c["plate_selector"] = sel
+--- a/event_worker_shm.py
++++ b/event_worker_shm.py
+@@ -49,7 +49,6 @@
+     from multiprocessing import shared_memory
+     from pipeline.types import FramePacket
+     from pipeline.dlstreamer_bridge import DlsFaceExtractor, GvaTrackerMetadataStage
+-    from pipeline.face_samples import FaceSamplePipeline
+     from pipeline.person_reid import OpenVINOBodyExtractor, OpenVINOGaitExtractor
+     from pipeline.scene_embeddings import OpenVINOSceneExtractor
+     from pipeline.sentinel_v8_handoff import V8HandoffClient
+@@ -150,10 +149,8 @@
+         if model is not None and hasattr(model, "warmup") and paths.get("model_server") is None:
+             model.warmup()
+     face_extractor = DlsFaceExtractor(paths["pose"]) if FACE_PROFILES & profiles else None
+-    face_pipeline = None
+     if face_extractor is not None:
+         face_extractor.warmup()
+-        face_pipeline = FaceSamplePipeline(name, deployment_id, face_extractor, config, enable_legacy_delivery=False)
+     tracker = GvaTrackerMetadataStage(fps)
+     pkg_conn = None
+     if os.getenv("PKG_SHM") == "1":  # TEST: package JPEG bytes via shared memory, not pickled through the pipe
+@@ -166,9 +163,8 @@
+                          handoff_client=V8HandoffClient(pkg_conn if pkg_conn is not None else handoff_conn, deployment_id, name))
+     s = {k: i for i, k in enumerate(STATS)}
+     _status.attach(v8.session_id)  # CONTRACT: decoder status carries her stream session id
+-    if os.getenv("PLATE_C") == "1" and os.getenv("SENTINEL_ANPR_PHOTO_RETRY", "1") == "1":
+-        from gate_plate_retry import CapturedPlateRetry
+-        v8.photo_retry = CapturedPlateRetry(here)
++    from saved_plate_jobs import SavedPlateJobs
++    v8.photo_jobs = SavedPlateJobs(here, name)
+     secondary_policy = os.getenv("POLICY_SECONDARY_RATE") == "1"
+     import scene_windows  # scene_patch.py
+     scene_worker = scene_windows.configure_worker(None, name, paths, v8)
+@@ -186,7 +182,13 @@
+         _ada = Remote("face", name, *paths["model_server"])
+         _ada.rid = 1_000_000_000  # own request ids next to body/scene/gait on the same reply channel
+         v8._face_gate = ClearFaceGate(_ada, face_side)
+-        v8._crossing_face = CrossingFaceExtractor(os.path.join(here, 'facecmp/models/scrfd_top1lm_u8.xml'), extractor, v8._face_gate)
++        from zone_face320 import CAMERA_ID, ZoneFace320
++        if v8.camera_id == CAMERA_ID:
++            model = os.path.join(here, '../group_ingest/secmodels/traffic-v11/face/openvino/scrfd_500m.onnx')
++            v8._crossing_face = ZoneFace320(model, v8._face_gate._emb, extractor._pose)
++            print(f"{name}: dual SCRFD 320 entry-face extraction active", flush=True)
++        else:
++            v8._crossing_face = CrossingFaceExtractor(os.path.join(here, 'facecmp/models/scrfd_top1lm_u8.xml'), extractor, v8._face_gate)
+     configure_face_gate(face_extractor)
+     if v8._face_gate is not None:
+         print(f"{time.strftime('%T')} {name}: clear-face gate on (mirror + detector confidence, top 60 % per camera)", flush=True)
+@@ -805,20 +807,19 @@
+                         v8.body = _live_models["transreid-ssl-v18.1"] if "transreid-ssl-v18.1" in _p else None
+                         v8.gait = _live_models["gaitbase-v18.1"] if "gaitbase-v18.1" in _p else None
+                         v8.scene = _live_models["siglip2-base-v1"] if "siglip2-base-v1" in _p else None
+-                        if FACE_PROFILES & set(_p) and face_pipeline is None:
++                        if FACE_PROFILES & set(_p) and face_extractor is None:
+                             face_extractor = DlsFaceExtractor(paths["pose"])
+                             face_extractor.warmup()
+                             configure_face_gate(face_extractor)
+-                            face_pipeline = FaceSamplePipeline(name, deployment_id, face_extractor, config, enable_legacy_delivery=False)
+                         elif not (FACE_PROFILES & set(_p)):
+-                            face_pipeline = None
++                            face_extractor = None
+                             configure_face_gate(None)
+                         scene_worker = scene_windows.configure_worker(scene_worker, name, paths, v8)
+                         v8.scene = scene_windows.scene_search_model(v8, v8.scene)
+                         id_models = (v8.body, v8.gait, v8.scene)
+                         v8._gait_store = v8.gait
+                         print(f"{time.strftime('%T')} {name}: models now (live): body {v8.body is not None}, gait "
+-                              f"{v8.gait is not None}, scene samples {v8.scene is not None}, faces {face_pipeline is not None}, "
++                              f"{v8.gait is not None}, scene samples {v8.scene is not None}, snapshot faces {face_extractor is not None}, "
+                               f"scene windows {scene_worker is not None}", flush=True)
+                     _status.telemetry.use_case_catalog = {str(b["use_case_id"]): str(b["app"]) for b in v8.bindings}
+                     print(f"{time.strftime('%T')} {name}: settings of revision {v8.config['config_revision']} applied live", flush=True)
+@@ -939,12 +940,6 @@
+                         t2 = time.perf_counter()
+                         add("ms_tracker", (t2 - t1) * 1000)
+                         faces = []
+-                        if face_pipeline is not None:
+-                            add("face_frames", bool(candidates))
+-                            face_extractor.prepare(evaluated, candidates)
+-                            people = [d for d in packet.detections if d.model_name == "vehicle" and d.class_name == "pedestrian"
+-                                      and d.metadata.get("track_id") is not None]
+-                            faces = face_pipeline.process(packet, people)
+                         t3 = time.perf_counter()
+                         add("ms_faces", (t3 - t2) * 1000)
+                         if secondary_policy or ours_policy:  # PRODUCTION POLICY = our secondary branch's rate: identity work on 0.7 frames/s per camera
+--- a/v8code/pipeline/v8_events.py
++++ b/v8code/pipeline/v8_events.py
+@@ -90,7 +90,9 @@
+     def __init__(self, camera_id: str, config: dict[str, Any], *, scene=None, body=None,
+                  gait=None, telemetry=None, stream_session_id: str | None = None,
+                  handoff_client: V8HandoffClient | None = None):
+-        self.photo_retry = None
++        self.entry_faces_only = os.getenv("SENTINEL_ENTRY_FACES_ONLY") == "1"
++        self.photo_jobs = None
++        self.gate_photo_fallback = os.getenv("SENTINEL_GATE_SNAP_FALLBACK") == "1"
+         self.camera_id = camera_id
+         self.config = (config.get("analytics") or {}).get("v8_events", {}).get("v8") or {}
+         self.bindings = list(self.config["bindings"])
+@@ -161,8 +163,8 @@
+         self._publish_policy()
+ 
+     def close(self):
+-        if self.photo_retry is not None:
+-            self.photo_retry.close()
++        if self.photo_jobs is not None:
++            self.photo_jobs.close()
+         worker = getattr(self, "_gait_worker", None)
+         if worker is not None:
+             worker.shutdown(wait=True, cancel_futures=True)
+@@ -177,6 +179,10 @@
+         # The engine's ordered config channel also carries a rollback to the last
+         # applied revision. A revision-only update leaves camera rules and tracks intact.
+         if dict(updated, config_revision=self.config["config_revision"]) == self.config:
++            for state in self.presences.values():
++                state.pop("face_visit",None)
++                state.pop("photo_review",None)
++                self._end_plate_passages(state)
+             self.config = updated
+             return
+         gait_was_enabled = any(
+@@ -191,6 +197,11 @@
+         for candidate in self.face_candidates.values():
+             candidate["deadline"] = now
+         self._flush_face_candidates(now)
++        for state in self.presences.values():
++            self._end_plate_passages(state)
++        for state in self.presences.values():
++            state.pop("face_visit",None)
++            state.pop("photo_review",None)
+         previous_bindings = {b["use_case_id"]: b for b in self.bindings}
+         previous_zones = self.zones
+         previous_lines = self.lines
+@@ -313,6 +324,9 @@
+                 candidate["deadline"] = now
+             self._flush_face_candidates(now)
+             for state in self.presences.values():
++                state.pop("face_visit",None)
++                state.pop("photo_review",None)
++                self._end_plate_passages(state)
+                 if not state.get("confirmed") or state["lost"]:
+                     continue
+                 state["lost"] = True
+@@ -338,6 +352,7 @@
+             for state in self.presences.values():
+                 if not state.get("confirmed"):
+                     continue
++                self._end_plate_passages(state)
+                 for episode in state["episodes"].values():
+                     episode["observation_state"] = "ended_unknown"
+                 if self._lifecycle_enabled(state):
+@@ -362,6 +377,8 @@
+     def health_tick(self, now: float) -> None:
+         """review fix F5: while the camera is unavailable no frame arrives, so the frame-driven heartbeat stops; repeat
+         camera_health "unavailable" every 30 s so management can tell a camera still down from a silent edge."""
++        if self.photo_jobs is not None:
++            self.photo_jobs.deliver(self._persist, time.monotonic())
+         if self.health_state != "unavailable" or now - self.last_health < 30:
+             return
+         self.last_health = now
+@@ -520,69 +537,81 @@
+         return {zone_id for zone_id, zone in self.zones.items() if inside(point, zone["poly"])}
+ 
+     def _gate_anpr_bindings(self):
+-        if not any(b["app"] == "vehicle_entry_exit_counts" for b in self.bindings):
+-            return []
+-        return [b for b in self.bindings if b["app"] == "anpr" and b["scope"] == "geometry"]
++        return [b for b in self.bindings if b["app"] == "anpr" and "vehicle" in b["object_types"]]
++
++    def _end_plate_passages(self, state):
++        for passage in state.pop("photo_passages", {}).values():
++            self.photo_jobs.end(passage["id"])
++
++    def _photo_passage(self, state, binding):
++        return state.setdefault("photo_passages", {}).setdefault(
++            binding["use_case_id"], {"id": str(uuid.uuid4()), "gate": False, "zone": False, "inside": False})
++
++    def _queue_plate_snap(self, packet, state, binding, passage, kind, zone, frame_id, now, crop, bounds, full):
++        if not crop or not full[1]:
++            return False
++        event = self._event("plate_read", now, frame_id, binding["use_case_id"],
++                            presence_id=state["id"], track_id=state["track_id"], zone_id=zone,
++                            supersedes_observation_id=None)
++        media = dict(full[0], observation_id=event["observation_id"], evidence_id=str(uuid.uuid4()))
++        event["evidence_ids"] = [media["evidence_id"]]
++        others = [tuple(map(float,d.bbox)) for d in packet.detections if d.model_name=="vehicle"
++                  and d.class_name!="pedestrian" and str(d.metadata.get("track_id"))!=state["track_id"]]
++        context = {"event":event, "media":media, "size":[media["width"],media["height"]],
++                   "bounds":list(map(int,bounds)), "others":others,
++                   "detector_minimum":binding.get("plate_detection_confidence"),
++                   "ocr_minimum":binding.get("minimum_confidence", 0.80)}
++        if context["ocr_minimum"] is None:
++            context["ocr_minimum"] = 0.80
++        return self.photo_jobs.save(passage["id"],kind,context,crop,full[1])
+ 
+     def _gate_vehicle_photo(self, packet, state, now, frame_id, confirmed=True):
+-        """Publish an original vehicle crop on zone entry and on material improvements."""
+-        if not self.gate_anpr_bindings:
+-            return
+-        height, width = packet.frame.shape[:2]
+-        zones = self._anpr_zones(state["box"], width, height)
+-        binding = next((b for b in self.gate_anpr_bindings if self._matches(b, "vehicle", zones)), None)
+-        if binding is None:
+-            state.pop("gate_photo", None)
+-            return
+-        key = (binding["use_case_id"], self.config["config_revision"], state["track_id"])
+-        prior = state.get("gate_photo")
+-        if not prior or prior["key"] != key:
+-            prior = state["gate_photo"] = {"key": key, "checked": None, "score": None}
+-        if self.photo_retry is not None and state.get("anpr_retry_used") != key:
+-            primary = packet.analytics_state.get("plate_checks", {}).get(state["track_id"])
+-            if primary is True or any(p.model_name == "license_plate" and str(p.parent_id) == state["track_id"]
+-                                      for p in packet.detections):
+-                state["anpr_retry_used"] = key
+-                prior.pop("retry_photo", None)
+-            elif primary is False:
+-                prior["detector_missed"] = True
+-            self._submit_gate_retry(state, prior)
+-        if not confirmed:
+-            return
+-        if prior["checked"] is not None and now - prior["checked"] < 0.5:
+-            return
+-        prior["checked"] = now
+-        crop, bounds = self._crop(packet.frame, state["box"])
+-        if crop is None or not crop.size:
+-            return
+-        # Score a small preview, but retain the original-resolution crop. A detected
+-        # plate on this vehicle is stronger evidence than texture on its body.
+-        h, w = crop.shape[:2]
+-        sample = cv2.resize(crop, (min(w, 160), min(h, 160)), interpolation=cv2.INTER_AREA)
+-        score = (0.25 * min(1.0, w / 640) + 0.20 * min(1.0, self._plate_sharpness(sample) / 150))
+-        for plate in packet.detections:
+-            if plate.model_name != "license_plate" or str(plate.parent_id) != state["track_id"]:
+-                continue
+-            x, y, right, bottom = map(int, plate.bbox)
+-            if not (bounds[0] <= x < right <= bounds[2] and bounds[1] <= y < bottom <= bounds[3]):
+-                continue
+-            patch = crop[y-bounds[1]:bottom-bounds[1], x-bounds[0]:right-bounds[0]]
+-            score += 0.30 + 0.15 * min(1.0, (right-x)/140) + 0.10 * min(1.0, self._plate_sharpness(patch)/150)
+-            break
+-        if prior["score"] is not None and score < prior["score"] + 0.08:
+-            return
+-        event = self._event("object_present", now, frame_id, binding["use_case_id"],
+-                            presence_id=state["id"], track_id=state["track_id"], object_type="vehicle",
+-                            vehicle_type=state["vehicle_type"], reason="material_change",
+-                            bbox_normalized=bbox_normalized(state["box"], width, height),
+-                            confidence=max(0.0, min(1.0, state["confidence"])),
+-                            first_seen_at=utc(state["first_seen"]), zone_episodes=self._episodes(state))
+-        media = self._persist_gate_crop(event, frame_id, crop, bounds, packet.frame.shape, now)
+-        if media is not None:
+-            prior["score"] = score
+-            if (self.photo_retry is not None and state.get("anpr_retry_used") != key
+-                    and "retry_photo" not in prior):
+-                self._remember_gate_photo(packet, event, frame_id, media[1], bounds, state, zones, prior, now)
++        if not confirmed or not self.gate_anpr_bindings or self.photo_jobs is None:
++            return
++        height,width = packet.frame.shape[:2]
++        zones = self._anpr_zones(state["box"],width,height)
++        for binding in self.gate_anpr_bindings:
++            passage = self._photo_passage(state, binding)
++            if not self._matches(binding,"vehicle",zones):
++                passage["inside"] = False
++                continue
++            if not passage["inside"] and passage["gate"] and passage["zone"]:
++                self.photo_jobs.end(passage["id"])
++                del state["photo_passages"][binding["use_case_id"]]
++                passage = self._photo_passage(state,binding)
++            passage["inside"] = True
++            if passage["zone"]:
++                continue
++            crop,bounds = self._crop(packet.frame,state["box"])
++            if crop is None or not crop.size:
++                continue
++            event = self._event("object_present",now,frame_id,binding["use_case_id"],
++                                presence_id=state["id"],track_id=state["track_id"],object_type="vehicle",
++                                vehicle_type=state["vehicle_type"],reason="material_change",
++                                bbox_normalized=bbox_normalized(state["box"],width,height),
++                                confidence=max(0.0,min(1.0,state["confidence"])),
++                                first_seen_at=utc(state["first_seen"]),zone_episodes=self._episodes(state))
++            full = self._evidence(event,frame_id,packet.frame,"frame",None,packet.frame.shape,now)
++            if not full[1]:
++                continue
++            media = self._persist_gate_crop(event,frame_id,crop,bounds,packet.frame.shape,now)
++            if media:
++                zone = next((z for z in binding["geometry_ids"] if z in zones),None)
++                passage["zone"] = self._queue_plate_snap(packet,state,binding,passage,"zone",zone,
++                                                        frame_id,now,media[1],bounds,full)
++
++    def _save_gate_fallback(self, packet, state, now, frame_id, subject, bounds, full):
++        if self.photo_jobs is None or not self.gate_photo_fallback:
++            return
++        for binding in self.gate_anpr_bindings:
++            passage = self._photo_passage(state,binding)
++            if passage["gate"]:
++                self.photo_jobs.end(passage["id"])
++                del state["photo_passages"][binding["use_case_id"]]
++                passage = self._photo_passage(state,binding)
++            passage["gate"] = self._queue_plate_snap(packet,state,binding,passage,"gate",None,
++                                                     frame_id,now,subject[1],bounds,full)
++
+ 
+     def _persist_gate_crop(self, event, frame_id, crop, bounds, frame_shape, now):
+         try:
+@@ -594,60 +623,6 @@
+             return None
+         event["evidence_ids"] = [media[0]["evidence_id"]]
+         return media if self._persist(event, [media]) else None
+-
+-    def _remember_gate_photo(self, packet, event, frame_id, crop, bounds, state, zones, prior, now):
+-        # Retry the admitted JPEG. Save its source frame for the plate_read evidence contract.
+-        try:
+-            if "gate_retry_jpeg" not in packet.analytics_state:
+-                _, jpeg = self._evidence(event, frame_id, packet.frame, "frame", None, packet.frame.shape, now)
+-                packet.analytics_state["gate_retry_jpeg"] = jpeg
+-            full = packet.analytics_state["gate_retry_jpeg"]
+-            if not full:
+-                return
+-            others = [tuple(d.bbox) for d in packet.detections
+-                      if d.model_name == "vehicle" and d.class_name != "pedestrian"
+-                      and str(d.metadata.get("track_id")) != state["track_id"]]
+-            minimum = next(b.get("plate_detection_confidence") for b in self.bindings if b["use_case_id"]==prior["key"][0])
+-            prior["retry_photo"] = dict(crop=crop, detector_minimum=minimum, frame=full, bounds=bounds, shape=packet.frame.shape,
+-                                        frame_id=frame_id, captured_at=now, key=prior["key"],
+-                                        session=self.session_id, presence=state["id"], zones=zones, others=others)
+-            self._submit_gate_retry(state, prior)
+-        except (ValueError, OSError, RuntimeError, cv2.error):
+-            logger.exception("Could not retain optional ANPR retry frame %s", frame_id)
+-
+-    def _submit_gate_retry(self, state, prior):
+-        if prior.get("detector_missed") and "retry_photo" in prior:
+-            photo = prior.pop("retry_photo")
+-            state["anpr_retry_used"] = prior["key"]
+-            submitted = self.photo_retry.submit(photo)
+-            state["anpr_retry_frame"] = photo["frame_id"] if submitted else None
+-            if self.telemetry is not None:
+-                self.telemetry.count("plate_photo_retry_submitted" if submitted else "plate_photo_retry_busy")
+-
+-    def _finish_gate_retries(self):
+-        if self.photo_retry is None:
+-            return
+-        for photo, (box, text, confidence) in self.photo_retry.completed():
+-            use_case, revision, track = photo["key"]
+-            state = self.presences.get(photo["presence"])
+-            if (photo["session"] != self.session_id or revision != self.config["config_revision"]
+-                    or not state or state["track_id"] != track or state["lost"] or use_case in state["plates"]
+-                    or state.get("anpr_retry_frame") != photo["frame_id"]):
+-                continue
+-            frame = cv2.imdecode(np.frombuffer(photo["frame"], np.uint8), cv2.IMREAD_COLOR)
+-            if frame is None or frame.shape != photo["shape"]:
+-                continue
+-            captured, frame_id = photo["captured_at"], photo["frame_id"]
+-            candidate = self._plate_candidate(SimpleNamespace(frame=frame), SimpleNamespace(bbox=box),
+-                text, confidence, photo["zones"], captured, frame_id, frame_snapshot=frame)
+-            attempt = self._plate_attempt(state, use_case, captured)
+-            if frame_id in attempt["seen_ocr_observations"]:
+-                continue
+-            attempt["seen_ocr_observations"].add(frame_id)
+-            attempt["candidates"].append(candidate)
+-            attempt.update(last_frame=frame, last_frame_id=frame_id, last_captured_at=captured,
+-                           last_bbox=box, last_frame_shape=frame.shape)
+-            state["plate_outcomes"].discard(use_case)
+ 
+     def _owner(self, kind, containing, box, width, height, confidence=1.0):
+         plate_zones = self._anpr_zones(box, width, height) if kind == "vehicle" else set()
+@@ -1101,8 +1076,6 @@
+                     _mem.append((float(_f.quality), _v / (np.linalg.norm(_v) + 1e-9)))
+                     _mem.sort(key=lambda x: -x[0])
+                     del _mem[5:]
+-            if kind == "vehicle" and self.photo_retry is not None and state["hits"] < stable_hits:
+-                self._gate_vehicle_photo(packet, state, now, frame_id, confirmed=False)
+             if state["hits"] < stable_hits:
+                 continue
+             if (FACE_RECONNECT and state.get("_new") and not state.get("confirmed")
+@@ -1117,6 +1090,8 @@
+                 state.pop("identity_binding", None)
+                 if kind == "person":
+                     state["line_state"].clear()
++                    state.pop("face_visit",None)
++                    state.pop("photo_review",None)
+                     self.face_candidates.pop(state["id"], None)
+                     state["last_feature"].pop("face", None)
+                 # A successful reassociation is evidence of real track
+@@ -1150,12 +1125,10 @@
+             if kind == "vehicle":
+                 if recovered_from is not None and self.gate_anpr_bindings:
+                     state["line_state"].clear()
+-                    state.pop("gate_photo", None)
+-                    state.pop("anpr_retry_frame", None)
+-                    state.pop("anpr_retry_used", None)
++                    self._end_plate_passages(state)
+                 self._gate_vehicle_photo(packet, state, now, frame_id)
+             with self._measure("line_crossing.policy"):
+-                self._lines(packet, state, point, now, frame_id)
++                self._lines(packet, state, point, now, frame_id, detections)
+             owner = state["owner"]
+             if owner is None or (owner["app"] in {"person_presence","vehicle_presence"} and item.confidence < owner.get("minimum_confidence",0)):
+                 state["owner"] = self._owner(kind, containing, item.bbox, width, height, item.confidence)
+@@ -1174,8 +1147,8 @@
+         with self._measure("counting.policy"):
+             self._counts(packet, detections, now, frame_id)
+         with self._measure("anpr.policy"):
+-            self._finish_gate_retries()
+-            self._plates(packet, now, frame_id)
++            if self.photo_jobs is not None:
++                self.photo_jobs.deliver(self._persist, time.monotonic())
+         with self._measure("fire_smoke.policy"):
+             self._hazards(packet, now, frame_id)
+         with self._measure("scene_search.policy"):
+@@ -1298,7 +1271,7 @@
+             if not current:
+                 state["episodes"].pop(zone_id, None)
+ 
+-    def _lines(self, packet, state, point, now, frame_id):
++    def _lines(self, packet, state, point, now, frame_id, detections=()):
+         for binding in self.bindings:
+             if binding["app"] not in {"line_crossing", "vehicle_entry_exit_counts", "people_entry_exit_counts"} or state["kind"] not in binding["object_types"]:
+                 continue
+@@ -1338,7 +1311,7 @@
+                 evidence = self._evidence(event, frame_id, packet.frame, "frame", None, packet.frame.shape, now)
+                 event["evidence_ids"] = [evidence[0]["evidence_id"]]
+                 media = [evidence]
+-                if binding["app"] == "vehicle_entry_exit_counts":
++                if binding["app"] in {"vehicle_entry_exit_counts","people_entry_exit_counts"}:
+                     crop, bounds = self._crop(packet.frame, state["box"])
+                     if crop is not None:
+                         subject = self._evidence(event, frame_id, crop, "subject_crop", bounds, packet.frame.shape, now)
+@@ -1346,8 +1319,18 @@
+                         event["evidence_ids"].append(subject[0]["evidence_id"])
+                 if not self._persist(event, media):
+                     continue
++                if binding["app"] == "vehicle_entry_exit_counts" and len(media) == 2 and media[1][1]:
++                    self._save_gate_fallback(packet,state,now,frame_id,media[1],bounds,evidence)
+                 if binding["app"] == "people_entry_exit_counts":
+-                    state["person_crossing_frame"] = frame_id
++                    self._person_crossed(state,event)
++                    if getattr(getattr(self,"_crossing_face", None),"uses_review_thresholds",False) and self.entry_faces_only:
++                        from face_passage import crossed
++                        line = None
++                        if len(media) == 2:
++                            line = dict(jpeg=media[1][1],bounds=bounds,shape=packet.frame.shape,
++                                        frame_id=frame_id,time=now,others=[tuple(d.bbox) for d in detections
++                                        if d.class_name=="pedestrian" and str(d.metadata.get("track_id"))!=state["track_id"]])
++                        crossed(state,event,line)
+                 state.setdefault("last_cross", {})[key] = now
+                 self._trigger_scene(packet, binding["use_case_id"], event["observation_id"], now, frame_id)
+ 
+@@ -1388,82 +1371,131 @@
+         return not (previous and (quality < previous[0] + improvement
+                                  or now - previous[1] < self.feature_cooldown))
+ 
+-    def _person_zone_photo(self, packet, item, state, binding, now, frame_id):
+-        """Keep a reviewable person capture even if no face passes the quality gates."""
++    def _person_crossed(self, state, event):
++        state["person_crossing_frame"] = event["source_frame_id"]
++        if not self.entry_faces_only:
++            return
++        visit = state.setdefault("face_visit", {})
++        if event["direction"] == "in":
++            # An earlier exit invalidates any photo from that outward passage.
++            if visit.get("direction"):
++                visit.pop("snap", None)
++            visit.update(direction="in", crossing=event["observation_id"], done=False)
++        else:
++            visit.clear()
++            visit.update(direction="out")
++
++    def _face_snap(self, packet, item, state, binding, now, frame_id, detections):
+         crop, bounds = self._crop(packet.frame, item.bbox)
+         if crop is None or not crop.size:
+             return None
+-        height, width = packet.frame.shape[:2]
+-        event = self._event("object_present", now, frame_id, binding["use_case_id"],
+-                            presence_id=state["id"], track_id=state["track_id"], object_type="person",
+-                            vehicle_type=None, reason="material_change",
+-                            bbox_normalized=bbox_normalized(bounds, width, height),
+-                            confidence=max(0.0, min(1.0, float(item.confidence))),
+-                            first_seen_at=utc(state["first_seen"]), zone_episodes=self._episodes(state))
+-        if self._persist_gate_crop(event, frame_id, crop, bounds, packet.frame.shape, now) is not None:
+-            return crop, bounds
+-        return None
++        ok, encoded = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 95])
++        if not ok:
++            return None
++        return dict(jpeg=encoded.tobytes(), bounds=bounds, shape=packet.frame.shape,
++                    binding=binding["use_case_id"], frame_id=frame_id, time=now,
++                    others=[tuple(d.bbox) for d in detections if d.class_name=="pedestrian"
++                            and str(d.metadata.get("track_id"))!=state["track_id"]])
++
++    def _entry_face(self, packet, item, state, containing, now, frame_id, detections):
++        enabled = [b for b in self.bindings if b["app"]=="person_identity"
++                   and FACE_PROFILES.intersection(b["embedding_profile_ids"])]
++        if not enabled or not getattr(self,"_crossing_face",None):
++            return
++        guarded = self.entry_faces_only and any(b["app"]=="people_entry_exit_counts" for b in self.bindings)
++        visit = state.setdefault("face_visit", {})
++        binding = next((b for b in enabled if self._matches(b,"person",containing)), None)
++        if guarded and getattr(self._crossing_face,"uses_review_thresholds",False):
++            from face_passage import observe
++            observe(self,packet,item,state,binding,now,frame_id,detections,bbox_normalized,utc)
++            return
++        if not guarded and not binding:
++            visit.clear()
++            return
++        if visit.get("done"):
++            return
++        if guarded and visit.get("direction") == "out":
++            # Only collect a new approach photo after the outward track leaves the ROI.
++            if binding is None:
++                visit.clear()
++            return
++        snap = visit.get("snap")
++        if binding:
++            area = max(0,item.bbox[2]-item.bbox[0])*max(0,item.bbox[3]-item.bbox[1])
++            if snap is None or area > 1.15 * visit.get("area",0):
++                current = self._face_snap(packet,item,state,binding,now,frame_id,detections)
++                if current:
++                    visit.update(snap=current,area=area)
++                    snap=current
++        if snap is None or (guarded and not visit.get("crossing")):
++            return
++        binding = next((b for b in enabled if b["use_case_id"]==snap["binding"]),None)
++        if binding is None:
++            visit.clear()
++            return
++        visit.pop("snap",None)
++        visit["done"]=True
++        try:
++            self._read_face_snap(state,binding,snap,visit.get("crossing") if guarded else None)
++        except (ValueError, RuntimeError, OSError, Empty, cv2.error):
++            logger.exception("Saved face request failed on %s frame %s",self.camera_id,snap["frame_id"])
++
++    def _read_face_snap(self, state, binding, snap, crossing):
++        person = cv2.imdecode(np.frombuffer(snap["jpeg"],np.uint8),cv2.IMREAD_COLOR)
++        if person is None:
++            return None, "Saved person photo could not be decoded."
++        policy = self.policy.section("identity")
++        dual320 = getattr(self._crossing_face, "uses_review_thresholds", False)
++        if dual320:
++            face, detail = self._crossing_face.assess(
++                person, snap["bounds"], snap["others"],
++                binding.get("face_min_width_px", 24), binding.get("minimum_confidence", .40))
++        else:
++            minimum = binding.get("face_min_width_px",policy["face_emit_min_width_px"])
++            face = self._crossing_face(person,snap["bounds"],state["track_id"],minimum,snap["others"])
++            if face is not None and face.quality < binding.get("minimum_confidence",policy["face_min_quality"]):
++                return
++        if face is None:
++            return (None,detail) if dual320 else None
++        # Both evidence images come from the stored person photo, even if the line
++        # was crossed later. Keep coordinates in the original camera frame.
++        ox,oy = snap["bounds"][:2]
++        local = tuple(v-offset for v,offset in zip(face.bbox,(ox,oy,ox,oy)))
++        image, bounds = self._crop(person,self._face_bounds(person,local))
++        if image is None or not image.size:
++            return None, "Face crop was empty."
++        bounds = tuple(v+offset for v,offset in zip(bounds,(ox,oy,ox,oy)))
++        frame_id, captured = snap["frame_id"],snap["time"]
++        if not dual320 and not self._face_gate.keep({"image":image, "bounds":bounds,
++                                    "face_info":self._face_gate.side.get(tuple(face.bbox))}):
++            return
++        profile = PROFILE if PROFILE in binding["embedding_profile_ids"] else LEGACY_PROFILE
++        quality = float(face.quality)
++        event = self._event("person_feature_sample",captured,frame_id,binding["use_case_id"],
++                            presence_id=state["id"],track_id=state["track_id"],kind="face",
++                            profile_id=profile,quality=quality,sample_reason="first_qualified")
++        if crossing:
++            event["observation_id"] = str(uuid.uuid5(uuid.UUID(crossing),"sentry:entry-face"))
++        media = self._evidence(event,frame_id,image,"face_crop",bounds,snap["shape"],captured)
++        subject = self._evidence(event,frame_id,person,"subject_crop",snap["bounds"],snap["shape"],captured)
++        embedding = self._embedding(event,media[0],frame_id,face.embedding,profile,"face",captured,state["id"],quality)
++        event["evidence_ids"] = [media[0]["evidence_id"],subject[0]["evidence_id"]]
++        event["embedding_ids"] = [embedding["embedding_id"]]
++        if self._persist(event,[media,subject],[embedding]):
++            state["last_feature"]["face"] = (quality,captured)
++            return media[0]["evidence_id"], detail if dual320 else "Qualified."
++        return None, "Face delivery pending."
++
+ 
+     def _features(self, packet, item, state, containing, face, body_vector, now, frame_id, detections=()):
+-        bindings = [binding for binding in self.bindings if binding["app"] == "person_identity"
+-                    and self._matches(binding, "person", containing)]
+-        crossing = state.get("person_crossing_frame") == frame_id
+-        zone_binding = next((b for b in bindings if b["scope"] == "geometry"
+-                             and "adaface-ir101-v18.1" in b["embedding_profile_ids"]), None)
+-        zone_capture = None
+-        if zone_binding and any(b["app"] == "people_entry_exit_counts" for b in self.bindings):
+-            key = (state["track_id"], self.config["config_revision"], zone_binding["use_case_id"])
+-            if state.get("identity_zone_visit") != key:
+-                zone_capture = self._person_zone_photo(packet, item, state, zone_binding, now, frame_id)
+-                if zone_capture is not None:
+-                    state["identity_zone_visit"] = key
+-        else:
+-            state.pop("identity_zone_visit", None)
+-        if bindings:
+-            binding = zone_binding or min(bindings, key=lambda value: value["use_case_id"])
+-            state["identity_binding"] = binding["use_case_id"]
+-        elif crossing:
+-            enabled = [b for b in self.bindings if b["app"] == "person_identity"
+-                       and "adaface-ir101-v18.1" in b["embedding_profile_ids"]]
+-            binding = next((b for b in enabled if b["use_case_id"] == state.get("identity_binding")),
+-                           enabled[0] if len(enabled) == 1 else None)
+-            if binding is None:
+-                return
+-        else:
+-            return
+-        profiles = set(binding["embedding_profile_ids"])
+-        identity_policy = self.policy.section("identity")
+-        min_width = binding.get("face_min_width_px", identity_policy["face_emit_min_width_px"])
+-        fallback = getattr(self, "_crossing_face", None)
+-        if (crossing or zone_capture is not None) and face is None and fallback and "adaface-ir101-v18.1" in profiles:
+-            try:
+-                crop, bounds = zone_capture if zone_capture is not None else self._crop(packet.frame, item.bbox)
+-                if crop is not None:
+-                    others = [d.bbox for d in detections if d.class_name == "pedestrian"
+-                              and str(d.metadata["track_id"]) != state["track_id"]]
+-                    face = fallback(crop, bounds, state["track_id"], min_width, others)
+-            except (ValueError, RuntimeError, OSError, Empty, cv2.error) as exc:
+-                logger.warning("Gate face unavailable on %s for track %s: %s",
+-                               self.camera_id, state["track_id"], exc)
+-        candidates = []
+-        face_width = (float(face.bbox[2] - face.bbox[0]) if face is not None else 0.0)
+-        # Native runtime FaceSample objects carry SixDRepNet pose quality. Keep
+-        # compatibility with pre-pose sample producers while applying the
+-        # adaptive pixel gate to the current production path.
+-        face_size_qualified = (
+-            face is not None
+-            and (("face_min_width_px" not in binding and not hasattr(face, "pose_quality"))
+-                 or face_width >= min_width)
+-        )
+-        if (face is not None and FACE_PROFILES & profiles
+-                and face_size_qualified
+-                and float(face.quality) >= float(binding.get("minimum_confidence", identity_policy["face_min_quality"]))):
+-            candidates.append(("face", face.embedding, float(face.quality), face.bbox, PROFILE if PROFILE in profiles else LEGACY_PROFILE, None))
++        self._entry_face(packet,item,state,containing,now,frame_id,detections)
++        bindings = [b for b in self.bindings if b["app"]=="person_identity" and self._matches(b,"person",containing)]
+         if not bindings:
+-            # Only the qualified face from this exact crossing frame can supplement
+-            # the configured zone. Never expand the body or gait analysis area.
+-            self._emit_feature_candidates(packet, state, binding, candidates, now, frame_id)
+-            return
++            return
++        binding = min(bindings,key=lambda b:b["use_case_id"])
++        profiles=set(binding["embedding_profile_ids"])
++        identity_policy=self.policy.section("identity")
++        candidates=[]
+         if body_vector is not None and "transreid-ssl-v18.1" in profiles:
+             body_crop, _ = self._crop(packet.frame, item.bbox)
+             quality = self._body_quality(body_crop) if body_crop is not None else 0.0
+@@ -1718,6 +1750,7 @@
+             gate_lost = state["kind"] == "vehicle" and self.gate_anpr_bindings and state["lost"]
+             if (state["missing_evaluations"] >= 2 and (gap >= ended_after or gate_lost)
+                     and key not in tracker_keys):
++                self._end_plate_passages(state)
+                 for episode in state["episodes"].values():
+                     episode["observation_state"] = "ended_unknown"
+                 if self._lifecycle_enabled(state):
