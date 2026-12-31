@@ -6,6 +6,7 @@
    Boxes are read as gstgva does (analytics OD mtd: location, confidence, type) and removed as gstgva remove_region
    does (the GstVideoRegionOfInterestMeta with the same id). The box has no GStreamer headers, so the few stable
    declarations needed are written here (as strip_meta.c). Build: see build.sh. */
+#define _GNU_SOURCE  /* pthread_cond_clockwait */
 #include <string.h>
 
 typedef unsigned int guint;
@@ -32,6 +33,7 @@ extern int gst_buffer_remove_meta(void *buffer, void *meta);
 
 #define PROBE_TYPE_BUFFER (1 << 4)
 #define PROBE_OK 1
+#include "detector_gate.h"
 #define MAXB 512
 #define DEDUP_IOU 0.55
 #define DEDUP_CONTAINED 0.85

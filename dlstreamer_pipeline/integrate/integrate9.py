@@ -165,6 +165,25 @@ os.environ.setdefault("INGEST_CONFIG", f"{G}/app/test_nomux.json")  # camera nam
 os.environ.setdefault("INGEST_RESULTS", os.devnull)  # secondary results not yet linked to her rules (next step)
 
 
+def attach_detector_gate(pipeline, c, cg):
+    """Install once per detector branch, including cameras added while running."""
+    import ctypes
+    n = c["n"]
+    queue = pipeline.get_by_name(f"min{n}")
+    detector = pipeline.get_by_name(f"vdet{n}")
+    queue.set_property("max-size-buffers", 1)
+    # One full-frame request must correspond to one VA image, even with a single camera.
+    detector.set_property("batch-size", 1)
+    cg.detector_attach.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    cg.detector_attach.restype = ctypes.c_void_p
+    cg.detector_reuse.argtypes = [ctypes.c_void_p]
+    cg.detector_reuse.restype = None
+    c["detector_gate"] = cg.detector_attach(n, hash(queue.get_static_pad("sink")),
+                                            hash(detector.get_static_pad("sink")), hash(detector.get_static_pad("src")))
+    if not c["detector_gate"]:
+        raise RuntimeError(f"failed to install detector admission for branch {n}")
+
+
 def main():
     Gst.init(None)
     desired = HostSecretsValidator(SECRETS).load(Path(DESIRED))
@@ -183,7 +202,7 @@ def main():
     parts = []
     for c in cams:
         n = c["n"]
-        parts.append(f"queue name=min{n} leaky=downstream max-size-buffers=4 ! gvadetect model={os.getenv("VEH_MODEL") or M + "/vehicle_v11_static.xml"} model-proc={P}/v11_model_proc.json "
+        parts.append(f"queue name=min{n} leaky=downstream max-size-buffers=4 ! gvadetect name=vdet{n} model={os.getenv("VEH_MODEL") or M + "/vehicle_v11_static.xml"} model-proc={P}/v11_model_proc.json "
                      f"device=GPU pre-process-backend=va-surface-sharing model-instance-id=det-shared nireq=6 threshold=0.3 ! {Q} ! identity name=vd{n} silent=true ! {Q} ! "
                      f"gvatrack tracking-type=zero-term-imageless ! {Q} ! tee name=s{n} ! {PLATE_ELEMS.replace('@N@', str(n))}{Q} ! gvadetect model={HERE}/facecmp/models/scrfd_top1lm_u8.xml model-proc={HERE}/facecmp/scrfd_top1lm_proc.json "
                      f"{SCRFD_DEV} nireq=8 inference-region=roi-list object-class=person "
@@ -227,6 +246,8 @@ def main():
         c["mux"], c["fmux"] = pipeline.get_by_name(f"min{c['n']}"), pipeline.get_by_name(f"fin{c['n']}")
         c["evt"], c["pix"], c["fevt"] = (pipeline.get_by_name(f"{k}{c['n']}") for k in ("evt", "pix", "fevt"))
     cg = ctypes.CDLL(os.path.join(HERE, "gatesc", "cgates.so"))  # Option 6 engine steps
+    for c in cams:
+        attach_detector_gate(pipeline, c, cg)
     cg.cgates_attach_dedup_real.argtypes = [ctypes.c_void_p]
     cg.cgates_attach_face.argtypes = [ctypes.c_void_p, ctypes.c_int]
     cg.cgates_attach_pose_direct.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]

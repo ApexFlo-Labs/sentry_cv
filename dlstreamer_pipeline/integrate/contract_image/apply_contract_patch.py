@@ -68,7 +68,6 @@ patch(root / "integrate9.py", [
      "        desc = (f\"{_src} ! "),
     # CONTRACT runtimeAvailability.startup / cameraIsolation: a camera that is down at start must not stop the worker.
     # (a) per-camera names on the three detectors, so an error can be traced to its camera branch
-    ("! gvadetect model={os.getenv(\"VEH_MODEL\")", "! gvadetect name=vdet{n} model={os.getenv(\"VEH_MODEL\")"),
     ("{Q} ! gvadetect model=", "{Q} ! gvadetect name=sdet{n} model="),
     ("{FIRE_CONV}gvadetect model=", "{FIRE_CONV}gvadetect name=fdet{n} model="),
     # (b) unreachable at start -> not started, reported unavailable, retried by her watchdog (same path as a rejoin)
@@ -274,6 +273,7 @@ REVISION_CODE = """
         branch.add_pad(Gst.GhostPad.new("fire_sink", branch.get_by_name(f"fin{n}").get_static_pad("sink")))
         c["mux"], c["fmux"] = _Input(branch.get_static_pad("sink")), _Input(branch.get_static_pad("fire_sink"))
         pipeline.add(branch)
+        attach_detector_gate(pipeline, c, cg)
         g = lambda name: pipeline.get_by_name(f"{name}{n}")
         src = lambda name: ctypes.c_void_p(hash(g(name).get_static_pad("src")))
         sinkpad = lambda name: ctypes.c_void_p(hash(g(name).get_static_pad("sink")))
@@ -326,6 +326,7 @@ REVISION_CODE = """
         free = [s for s in slots if s.get("free") and not source_teardown.busy(s)]
         if free:
             c = free[0]
+            cg.detector_reuse(c["detector_gate"])
             how = f"idle branch {c['n']} reused"
         else:
             c = {"n": len(slots), "in": 0, "out": 0, "fire": 0, "was_in": 0, "was_out": 0, "was_fire": 0,
